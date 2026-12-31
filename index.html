@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>3D Realistic Explosion — Pure WebGL2</title>
+  <style>
+    :root {
+      --bg: #090b0f;
+      --panel: rgba(14, 17, 24, 0.78);
+      --border: rgba(255, 168, 92, 0.22);
+      --accent: #ff7b29;
+      --accent-hot: #ffb347;
+      --text: #eef1f7;
+      --muted: #8f9bb0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      width: min(290px, calc(100vw - 28px));
+      background: var(--panel);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      user-select: none;
+      z-index: 10;
+    }
+    .hud-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-hot);
+    }
+    .stats {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    button {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.12); }
+    button:active { transform: scale(0.97); }
+    button.primary {
+      grid-column: 1 / -1;
+      background: linear-gradient(135deg, #e85d1a, #ff9933);
+      border-color: rgba(255, 200, 120, 0.55);
+      color: #140800;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 10px;
+    }
+    button.active {
+      border-color: var(--accent);
+      background: rgba(255, 123, 41, 0.22);
+      color: var(--accent-hot);
+    }
+    .control {
+      margin-bottom: 9px;
+    }
+    .control label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .control label span {
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .hint {
+      margin-top: 6px;
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--muted);
+    }
+    .error-banner {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: #0b0d12;
+      color: #ff8a65;
+      padding: 24px;
+      text-align: center;
+      font-size: 15px;
+      z-index: 99;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="glCanvas"></canvas>
+
+  <div class="hud">
+    <div class="hud-header">
+      <div class="title">3D Blast FX</div>
+      <div class="stats" id="statsLabel">60 FPS · 0 pts</div>
+    </div>
+
+    <div class="btn-row">
+      <button class="primary" id="btnDetonate">Detonate [Space]</button>
+      <button id="btnMode" class="active">Mode: Ground</button>
+      <button id="btnQuality" class="active">Quality: Tablet</button>
+      <button id="btnLoop">Auto-Loop: Off</button>
+      <button id="btnCluster">3x Salvo</button>
+      <button id="btnAudio">Audio: On</button>
+    </div>
+
+    <div class="control">
+      <label>Blast Scale <span id="scaleVal">1.00x</span></label>
+      <input id="scaleSlider" type="range" min="0.55" max="1.9" step="0.05" value="1.0" />
+    </div>
+
+    <div class="control">
+      <label>Time Scale <span id="speedVal">1.00x</span></label>
+      <input id="speedSlider" type="range" min="0.15" max="1.25" step="0.05" value="1.0" />
+    </div>
+
+    <div class="hint">
+      Tap/click ground to detonate there · Drag to orbit · Scroll/pinch to zoom
+    </div>
+  </div>
+
+  <div class="error-banner" id="errorBanner"></div>
+
+  <script type="module">
+    import { ExplosionSystem, Vec3, Mat4 } from './explosion-engine.js';
+
+    // =========================================================================
+    // Cinema-Grade Procedural Web Audio Explosion Synthesizer (Zero Audio Files)
+    // Layers: supersonic crack, saturated sub-thump, stereo rolling blast roar,
+    //         sweeping fire-whoosh, and crackling debris/flame tail.
+    // =========================================================================
+    class ExplosionAudio {
+      constructor() {
+        this.ctx = null;
+        this.master = null;
+        this.satCurve = null;
+        this.enabled = true;
+      }
+
+      _ensureContext() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return null;
+          this.ctx = new AudioCtx();
+
+          // Soft tanh saturation curve for punchy analog/cinematic blast crunch
+          const n = 2048;
+          this.satCurve = new Float32Array(n);
+          for (let i = 0; i < n; i++) {
+            const x = (i * 2) / n - 1;
+            this.satCurve[i] = Math.tanh(x * 2.8);
+          }
+
+          // Master bus with DynamicsCompressor so hits punch hard without harsh clipping
+          const comp = this.ctx.createDynamicsCompressor();
+          comp.threshold.value = -10;
+          comp.knee.value = 14;
+          comp.ratio.value = 6;
+          comp.attack.value = 0.002;
+          comp.release.value = 0.22;
+
+          const outGain = this.ctx.createGain();
+          outGain.gain.value = 0.92;
+          comp.connect(outGain).connect(this.ctx.destination);
+          this.master = comp;
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        return this.ctx;
+      }
+
+      play(scale = 1.0) {
+        if (!this.enabled) return;
+        const ctx = this._ensureContext();
+        if (!ctx || !this.master) return;
+
+        const now = ctx.currentTime;
+        const s = Math.max(0.55, Math.min(2.0, scale));
+        const dur = Math.min(3.4, 1.8 + s * 0.85);
+        const sr = ctx.sampleRate;
+
+        // 1. SUPERSONIC DETONATION CRACK (0 -> 45ms sharp broadband shock impulse)
+        const crackLen = Math.floor(sr * 0.08);
+        const crackBuf = ctx.createBuffer(2, crackLen, sr);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = crackBuf.getChannelData(ch);
+          for (let i = 0; i < crackLen; i++) {
+            const t = i / sr;
+            const env = Math.exp(-t * 95.0) + 0.35 * Math.exp(-t * 32.0);
+            d[i] = (Math.random() * 2 - 1) * env;
+          }
+        }
+        const crackSrc = ctx.createBufferSource();
+        crackSrc.buffer = crackBuf;
+
+        const crackHp = ctx.createBiquadFilter();
+        crackHp.type = 'highpass';
+        crackHp.frequency.setValueAtTime(220, now);
+
+        const crackPeak = ctx.createBiquadFilter();
+        crackPeak.type = 'peaking';
+        crackPeak.frequency.setValueAtTime(1450 / Math.sqrt(s), now);
+        crackPeak.Q.value = 1.1;
+        crackPeak.gain.value = 7.0;
+
+        const crackDrive = ctx.createWaveShaper();
+        crackDrive.curve = this.satCurve;
+
+        const crackGain = ctx.createGain();
+        crackGain.gain.setValueAtTime(0.88, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+
+        crackSrc.connect(crackHp).connect(crackPeak).connect(crackDrive).connect(crackGain).connect(this.master);
+        crackSrc.start(now);
+
+        // 2. CHEST-THUMPING SUB-BASS PRESSURE HIT (fast 85ms drop, no sci-fi laser tail!)
+        const subOsc = ctx.createOscillator();
+        subOsc.type = 'triangle';
+        subOsc.frequency.setValueAtTime(76 / Math.pow(s, 0.3), now);
+        subOsc.frequency.exponentialRampToValueAtTime(26, now + 0.085);
+        subOsc.frequency.exponentialRampToValueAtTime(18, now + 0.32 * s);
+
+        const subLp = ctx.createBiquadFilter();
+        subLp.type = 'lowpass';
+        subLp.frequency.setValueAtTime(125, now);
+
+        const subDrive = ctx.createWaveShaper();
+        subDrive.curve = this.satCurve;
+
+        const subGain = ctx.createGain();
+        subGain.gain.setValueAtTime(0.001, now);
+        subGain.gain.linearRampToValueAtTime(0.95, now + 0.006);
+        subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42 * s);
+
+        subOsc.connect(subDrive).connect(subLp).connect(subGain).connect(this.master);
+        subOsc.start(now);
+        subOsc.stop(now + 0.48 * s);
+
+        // 3. STEREO ROLLING BLAST RUMBLE + TURBULENT FIRE ROAR (20ms -> dur)
+        const roarLen = Math.floor(sr * dur);
+        const roarBuf = ctx.createBuffer(2, roarLen, sr);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = roarBuf.getChannelData(ch);
+          // Voss-like pink/brown weighted turbulence + slow organic pressure flutter
+          let b0 = 0, b1 = 0, b2 = 0, brown = 0;
+          const phase1 = Math.random() * 6.28;
+          const phase2 = Math.random() * 6.28;
+          for (let i = 0; i < roarLen; i++) {
+            const w = Math.random() * 2 - 1;
+            b0 = 0.997 * b0 + w * 0.029;
+            b1 = 0.985 * b1 + w * 0.032;
+            b2 = 0.950 * b2 + w * 0.048;
+            brown = (brown + 0.045 * w) / 1.045;
+            const t = i / sr;
+
+            // Organic turbulent modulation so the explosion rolls and billows
+            const flutter = 0.72 + 0.18 * Math.sin(t * 11.5 + phase1) + 0.10 * Math.sin(t * 23.0 + phase2);
+            const attack = Math.min(1.0, t / 0.014);
+            const decay = Math.exp(-t * (1.45 / Math.sqrt(s)));
+            const body = (b0 + b1 + b2) * 2.4 + brown * 5.2;
+            d[i] = Math.tanh(body * flutter * attack * decay * 1.45);
+          }
+        }
+
+        // 3A. Heavy Low-End Shockwave Rumble Path
+        const rumbleSrc = ctx.createBufferSource();
+        rumbleSrc.buffer = roarBuf;
+
+        const rumbleLp = ctx.createBiquadFilter();
+        rumbleLp.type = 'lowpass';
+        rumbleLp.Q.value = 0.85;
+        rumbleLp.frequency.setValueAtTime(620 / Math.pow(s, 0.25), now);
+        rumbleLp.frequency.exponentialRampToValueAtTime(160, now + 0.45 * s);
+        rumbleLp.frequency.exponentialRampToValueAtTime(55, now + dur * 0.92);
+
+        const rumbleGain = ctx.createGain();
+        rumbleGain.gain.setValueAtTime(0.95, now);
+        rumbleGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+        rumbleSrc.connect(rumbleLp).connect(rumbleGain).connect(this.master);
+        rumbleSrc.start(now);
+
+        // 3B. Roaring Expanding Fireball WHOOSH Path (sweeping mid bandpass)
+        const fireSrc = ctx.createBufferSource();
+        fireSrc.buffer = roarBuf;
+
+        const fireBp = ctx.createBiquadFilter();
+        fireBp.type = 'bandpass';
+        fireBp.Q.value = 1.35;
+        fireBp.frequency.setValueAtTime(880, now + 0.015);
+        fireBp.frequency.exponentialRampToValueAtTime(340, now + 0.35 * s);
+        fireBp.frequency.exponentialRampToValueAtTime(135, now + dur * 0.85);
+
+        const fireGain = ctx.createGain();
+        fireGain.gain.setValueAtTime(0.001, now);
+        fireGain.gain.linearRampToValueAtTime(0.58, now + 0.045);
+        fireGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.92);
+
+        fireSrc.connect(fireBp).connect(fireGain).connect(this.master);
+        fireSrc.start(now);
+
+        // 4. HOT FIRE CRACKLE & SCATTERED DEBRIS TAIL (100ms -> 2.4s)
+        const crackleDur = Math.min(2.6, dur * 0.9);
+        const crackleLen = Math.floor(sr * crackleDur);
+        const crackleBuf = ctx.createBuffer(2, crackleLen, sr);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = crackleBuf.getChannelData(ch);
+          let pop = 0;
+          for (let i = 0; i < crackleLen; i++) {
+            const t = i / sr;
+            const prob = 0.0022 * Math.exp(-t * 0.85);
+            if (Math.random() < prob) {
+              pop = (Math.random() * 2 - 1) * (0.45 + 0.55 * Math.random());
+            }
+            pop *= 0.82;
+            const env = Math.min(1.0, t / 0.14) * Math.exp(-t * 1.15);
+            d[i] = pop * env;
+          }
+        }
+        const crackleSrc = ctx.createBufferSource();
+        crackleSrc.buffer = crackleBuf;
+
+        const crackleBp = ctx.createBiquadFilter();
+        crackleBp.type = 'bandpass';
+        crackleBp.frequency.value = 2400;
+        crackleBp.Q.value = 0.9;
+
+        const crackleGain = ctx.createGain();
+        crackleGain.gain.setValueAtTime(0.42, now);
+        crackleGain.gain.exponentialRampToValueAtTime(0.001, now + crackleDur);
+
+        crackleSrc.connect(crackleBp).connect(crackleGain).connect(this.master);
+        crackleSrc.start(now + 0.05);
+      }
+    }
+
+    // =========================================================================
+    // Initialize WebGL2 Canvas & ExplosionSystem
+    // =========================================================================
+    const canvas = document.getElementById('glCanvas');
+    const errorBanner = document.getElementById('errorBanner');
+    const gl = canvas.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      powerPreference: 'high-performance'
+    });
+
+    if (!gl) {
+      errorBanner.style.display = 'flex';
+      errorBanner.textContent = 'WebGL2 is required to view the 3D explosion effect.';
+      throw new Error('WebGL2 unavailable');
+    }
+
+    const isTouchDevice = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);
+
+    const QUALITY_MODES = [
+      { id: 'tablet', label: 'Quality: Tablet', engineQ: 'tablet', maxDpr: 1.0, maxPixels: 680000, adaptive: true },
+      { id: 'balanced', label: 'Quality: Balanced', engineQ: 'balanced', maxDpr: 1.25, maxPixels: 1150000, adaptive: true },
+      { id: 'high', label: 'Quality: High', engineQ: 'high', maxDpr: 1.6, maxPixels: 2200000, adaptive: false }
+    ];
+    let qualityIdx = isTouchDevice ? 0 : 1;
+
+    let explosions;
+    try {
+      explosions = new ExplosionSystem(gl, { quality: QUALITY_MODES[qualityIdx].engineQ });
+    } catch (err) {
+      errorBanner.style.display = 'flex';
+      errorBanner.textContent = err.message;
+      throw err;
+    }
+
+    const audio = new ExplosionAudio();
+
+    // =========================================================================
+    // Orbit Camera, Pinch-Zoom & Adaptive Tablet Resolution State
+    // =========================================================================
+    let yaw = 0.52;
+    let pitch = 0.27;
+    let distance = 14.5;
+    const target = Vec3.create(0, 1.85, 0);
+    const camPos = Vec3.create();
+    const shakenCamPos = Vec3.create();
+    const shakenTarget = Vec3.create();
+    const upVec = Vec3.create(0, 1, 0);
+    const viewMat = Mat4.create();
+    const projMat = Mat4.create();
+    const invVP = Mat4.create();
+    const vpMat = Mat4.create();
+
+    let airBurstMode = false;
+    let autoLoop = false;
+    let blastScale = 1.0;
+    let timeScale = 1.0;
+    let loopTimer = 0.0;
+    let adaptiveScale = 1.0;
+
+    function resize() {
+      const q = QUALITY_MODES[qualityIdx];
+      const dpr = Math.min(window.devicePixelRatio || 1, q.maxDpr);
+      const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+      const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function getRenderDimensions() {
+      const q = QUALITY_MODES[qualityIdx];
+      const basePixels = canvas.width * canvas.height;
+      const capScale = basePixels > q.maxPixels ? Math.sqrt(q.maxPixels / basePixels) : 1.0;
+      const finalScale = Math.max(0.45, Math.min(1.0, capScale * (q.adaptive ? adaptiveScale : 1.0)));
+      return {
+        rw: Math.max(320, Math.round(canvas.width * finalScale)),
+        rh: Math.max(180, Math.round(canvas.height * finalScale)),
+        pct: Math.round(finalScale * 100)
+      };
+    }
+
+    function updateCameraPos() {
+      const cp = Math.cos(pitch);
+      camPos[0] = target[0] + distance * cp * Math.sin(yaw);
+      camPos[1] = Math.max(0.35, target[1] + distance * Math.sin(pitch));
+      camPos[2] = target[2] + distance * cp * Math.cos(yaw);
+    }
+
+    function screenToGround(clientX, clientY) {
+      const ndcX = (clientX / window.innerWidth) * 2 - 1;
+      const ndcY = 1 - (clientY / window.innerHeight) * 2;
+      Mat4.multiply(vpMat, projMat, viewMat);
+      Mat4.invert(invVP, vpMat);
+
+      const unproject = (nx, ny, nz) => {
+        const w = invVP[3] * nx + invVP[7] * ny + invVP[11] * nz + invVP[15];
+        return [
+          (invVP[0] * nx + invVP[4] * ny + invVP[8] * nz + invVP[12]) / w,
+          (invVP[1] * nx + invVP[5] * ny + invVP[9] * nz + invVP[13]) / w,
+          (invVP[2] * nx + invVP[6] * ny + invVP[10] * nz + invVP[14]) / w
+        ];
+      };
+
+      const pNear = unproject(ndcX, ndcY, -1);
+      const pFar = unproject(ndcX, ndcY, 1);
+      const dy = pFar[1] - pNear[1];
+      if (Math.abs(dy) < 1e-5) return [0, 0, 0];
+      const t = (0.0 - pNear[1]) / dy;
+      if (t <= 0 || t > 1) return [0, 0, 0];
+
+      const gx = pNear[0] + (pFar[0] - pNear[0]) * t;
+      const gz = pNear[2] + (pFar[2] - pNear[2]) * t;
+      const clampR = 24.0;
+      const r = Math.hypot(gx, gz);
+      if (r > clampR) {
+        return [(gx / r) * clampR, 0, (gz / r) * clampR];
+      }
+      return [gx, 0, gz];
+    }
+
+    function detonateAt(origin, scaleMult = 1.0) {
+      const s = blastScale * scaleMult;
+      const pos = airBurstMode
+        ? [origin[0], 3.3 * Math.max(0.85, s * 0.85), origin[2]]
+        : [origin[0], 0.0, origin[2]];
+
+      explosions.trigger(pos, {
+        scale: s,
+        intensity: 1.0,
+        duration: 2.55,
+        airBurst: airBurstMode,
+        cameraPos: camPos
+      });
+      audio.play(s);
+    }
+
+    // =========================================================================
+    // Pointer Orbit / Multi-Touch Pinch-Zoom / Tap-to-Detonate Controls
+    // =========================================================================
+    const activePointers = new Map();
+    let pointerDownPos = [0, 0];
+    let movedDist = 0;
+    let lastPinchDist = 0;
+    let wasPinching = false;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      canvas.setPointerCapture(e.pointerId);
+      if (activePointers.size === 1) {
+        movedDist = 0;
+        wasPinching = false;
+        pointerDownPos = [e.clientX, e.clientY];
+      } else if (activePointers.size === 2) {
+        wasPinching = true;
+        const pts = Array.from(activePointers.values());
+        lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      const prev = activePointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (lastPinchDist > 1 && d > 1) {
+          distance = Math.max(5.5, Math.min(34.0, distance * (lastPinchDist / d)));
+        }
+        lastPinchDist = d;
+        return;
+      }
+
+      if (activePointers.size === 1 && !wasPinching) {
+        movedDist += Math.hypot(dx, dy);
+        yaw -= dx * 0.0065;
+        pitch = Math.max(0.05, Math.min(1.38, pitch + dy * 0.0055));
+      }
+    });
+
+    const onPointerEnd = (e) => {
+      const hadOne = activePointers.size === 1;
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) lastPinchDist = 0;
+      if (hadOne && !wasPinching && movedDist < 9) {
+        const hit = screenToGround(pointerDownPos[0], pointerDownPos[1]);
+        detonateAt(hit);
+      }
+    };
+    canvas.addEventListener('pointerup', onPointerEnd);
+    canvas.addEventListener('pointercancel', onPointerEnd);
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      distance = Math.max(5.5, Math.min(34.0, distance * (1 + e.deltaY * 0.001)));
+    }, { passive: false });
+
+    // =========================================================================
+    // HUD Controls & Keyboard Shortcuts
+    // =========================================================================
+    const btnDetonate = document.getElementById('btnDetonate');
+    const btnMode = document.getElementById('btnMode');
+    const btnQuality = document.getElementById('btnQuality');
+    const btnLoop = document.getElementById('btnLoop');
+    const btnAudio = document.getElementById('btnAudio');
+    const btnCluster = document.getElementById('btnCluster');
+    const scaleSlider = document.getElementById('scaleSlider');
+    const speedSlider = document.getElementById('speedSlider');
+    const scaleVal = document.getElementById('scaleVal');
+    const speedVal = document.getElementById('speedVal');
+    const statsLabel = document.getElementById('statsLabel');
+
+    btnQuality.textContent = QUALITY_MODES[qualityIdx].label;
+    btnQuality.addEventListener('click', () => {
+      qualityIdx = (qualityIdx + 1) % QUALITY_MODES.length;
+      const q = QUALITY_MODES[qualityIdx];
+      btnQuality.textContent = q.label;
+      btnQuality.classList.toggle('active', qualityIdx === 0);
+      explosions.setQuality(q.engineQ);
+      adaptiveScale = 1.0;
+      resize();
+    });
+
+    btnDetonate.addEventListener('click', () => detonateAt([0, 0, 0]));
+
+    btnMode.addEventListener('click', () => {
+      airBurstMode = !airBurstMode;
+      btnMode.textContent = airBurstMode ? 'Mode: Air Burst' : 'Mode: Ground';
+      btnMode.classList.toggle('active', !airBurstMode);
+      detonateAt([0, 0, 0]);
+    });
+
+    btnLoop.addEventListener('click', () => {
+      autoLoop = !autoLoop;
+      btnLoop.textContent = autoLoop ? 'Auto-Loop: On' : 'Auto-Loop: Off';
+      btnLoop.classList.toggle('active', autoLoop);
+      if (autoLoop && explosions.explosions.length === 0) {
+        detonateAt([0, 0, 0]);
+      }
+    });
+
+    btnAudio.addEventListener('click', () => {
+      audio.enabled = !audio.enabled;
+      btnAudio.textContent = audio.enabled ? 'Audio: On' : 'Audio: Off';
+      btnAudio.classList.toggle('active', audio.enabled);
+    });
+
+    btnCluster.addEventListener('click', () => {
+      const offsets = [
+        [-2.8, 0, 1.4],
+        [2.6, 0, -1.6],
+        [0.1, 0, 0.2]
+      ];
+      offsets.forEach((off, idx) => {
+        setTimeout(() => detonateAt(off, idx === 2 ? 1.15 : 0.85), idx * 210);
+      });
+    });
+
+    scaleSlider.addEventListener('input', () => {
+      blastScale = parseFloat(scaleSlider.value);
+      scaleVal.textContent = `${blastScale.toFixed(2)}x`;
+    });
+
+    speedSlider.addEventListener('input', () => {
+      timeScale = parseFloat(speedSlider.value);
+      speedVal.textContent = `${timeScale.toFixed(2)}x`;
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        detonateAt([0, 0, 0]);
+      }
+    });
+
+    // =========================================================================
+    // Main Render Loop
+    // =========================================================================
+    let lastTime = performance.now();
+    let fpsAccum = 0;
+    let fpsFrames = 0;
+    let displayFps = 60;
+
+    // Trigger an initial showcase blast on load (silent until user interaction)
+    setTimeout(() => {
+      explosions.trigger([0, 0, 0], {
+        scale: 1.05,
+        intensity: 1.0,
+        duration: 2.55,
+        airBurst: false,
+        cameraPos: [7.5, 5.5, 12.0]
+      });
+    }, 250);
+
+    function frame(now) {
+      requestAnimationFrame(frame);
+      const rawDt = Math.min(0.05, (now - lastTime) * 0.001);
+      lastTime = now;
+      const dt = rawDt * timeScale;
+
+      // FPS counter + automatic tablet adaptive resolution governor
+      fpsAccum += rawDt;
+      fpsFrames++;
+      const renderDim = getRenderDimensions();
+      if (fpsAccum >= 0.45) {
+        displayFps = Math.round(fpsFrames / fpsAccum);
+        const avgMs = (fpsAccum / fpsFrames) * 1000;
+        fpsAccum = 0;
+        fpsFrames = 0;
+
+        const q = QUALITY_MODES[qualityIdx];
+        if (q.adaptive) {
+          if (avgMs > 20.5 && adaptiveScale > 0.58) {
+            adaptiveScale = Math.max(0.58, adaptiveScale - 0.1);
+          } else if (avgMs < 15.8 && adaptiveScale < 1.0) {
+            adaptiveScale = Math.min(1.0, adaptiveScale + 0.05);
+          }
+        }
+        const st = explosions.getStats();
+        statsLabel.textContent = `${displayFps} FPS · ${renderDim.pct}% · ${st.activeParticles}p`;
+      }
+
+      // Auto-loop detonations
+      if (autoLoop) {
+        loopTimer += dt;
+        if (loopTimer >= 2.85) {
+          loopTimer = 0;
+          detonateAt([0, 0, 0]);
+        }
+      } else {
+        loopTimer = 0;
+      }
+
+      // Advance explosion simulation & damped camera concussion shake
+      explosions.update(dt);
+      const shake = explosions.getCameraShake(rawDt);
+
+      // Update camera matrices
+      updateCameraPos();
+      shakenCamPos[0] = camPos[0] + shake.offset[0];
+      shakenCamPos[1] = Math.max(0.25, camPos[1] + shake.offset[1]);
+      shakenCamPos[2] = camPos[2] + shake.offset[2];
+
+      shakenTarget[0] = target[0] + shake.offset[0] * 0.35;
+      shakenTarget[1] = target[1] + shake.offset[1] * 0.35;
+      shakenTarget[2] = target[2] + shake.offset[2] * 0.35;
+
+      const sinR = Math.sin(shake.roll);
+      const cosR = Math.cos(shake.roll);
+      upVec[0] = sinR;
+      upVec[1] = cosR;
+      upVec[2] = 0;
+
+      const aspect = canvas.width / Math.max(1, canvas.height);
+      Mat4.perspective(projMat, (48 * Math.PI) / 180, aspect, 0.15, 180.0);
+      Mat4.lookAt(viewMat, shakenCamPos, shakenTarget, upVec);
+
+      // 1. Render scene into resolution-scaled HDR offscreen target
+      explosions.beginHDRPass(renderDim.rw, renderDim.rh);
+      // Twilight sky color matching ground fog in explosion-shaders.js
+      gl.clearColor(0.035, 0.042, 0.058, 1.0);
+      gl.clearDepth(1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      // 2. Render concrete test ground with dynamic GGX firelight & scorch crater
+      explosions.renderGround(viewMat, projMat, shakenCamPos);
+
+      // 3. Render volumetric fireball/smoke, debris, dust, shockwave, flash, sparks
+      explosions.render(viewMat, projMat, shakenCamPos);
+
+      // 4. Upscale & resolve HDR target to full canvas with shockwave, bloom & ACES tone map
+      explosions.endHDRPass(canvas.width, canvas.height, viewMat, projMat);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

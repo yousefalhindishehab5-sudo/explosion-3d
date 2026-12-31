@@ -1,0 +1,5116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>3D Realistic Explosion — Pure WebGL2</title>
+  <style>
+    :root {
+      --bg: #090b0f;
+      --panel: rgba(14, 17, 24, 0.78);
+      --border: rgba(255, 168, 92, 0.22);
+      --accent: #ff7b29;
+      --accent-hot: #ffb347;
+      --text: #eef1f7;
+      --muted: #8f9bb0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      width: min(290px, calc(100vw - 28px));
+      background: var(--panel);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      user-select: none;
+      z-index: 10;
+    }
+    .hud-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-hot);
+    }
+    .stats {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    button {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.12); }
+    button:active { transform: scale(0.97); }
+    button.primary {
+      grid-column: 1 / -1;
+      background: linear-gradient(135deg, #e85d1a, #ff9933);
+      border-color: rgba(255, 200, 120, 0.55);
+      color: #140800;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 10px;
+    }
+    button.active {
+      border-color: var(--accent);
+      background: rgba(255, 123, 41, 0.22);
+      color: var(--accent-hot);
+    }
+    .control {
+      margin-bottom: 9px;
+    }
+    .control label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .control label span {
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .hint {
+      margin-top: 6px;
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--muted);
+    }
+    .error-banner {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: #0b0d12;
+      color: #ff8a65;
+      padding: 24px;
+      text-align: center;
+      font-size: 15px;
+      z-index: 99;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="glCanvas"></canvas>
+
+  <div class="hud">
+    <div class="hud-header">
+      <div class="title">3D Blast FX</div>
+      <div class="stats" id="statsLabel">60 FPS · 0 pts</div>
+    </div>
+
+    <div class="btn-row">
+      <button class="primary" id="btnDetonate">Detonate [Space]</button>
+      <button id="btnMode" class="active">Mode: Ground</button>
+      <button id="btnQuality" class="active">Quality: Tablet</button>
+      <button id="btnLoop">Auto-Loop: Off</button>
+      <button id="btnCluster">3x Salvo</button>
+      <button id="btnAudio">Audio: On</button>
+    </div>
+
+    <div class="control">
+      <label>Blast Scale <span id="scaleVal">1.00x</span></label>
+      <input id="scaleSlider" type="range" min="0.55" max="1.9" step="0.05" value="1.0" />
+    </div>
+
+    <div class="control">
+      <label>Time Scale <span id="speedVal">1.00x</span></label>
+      <input id="speedSlider" type="range" min="0.15" max="1.25" step="0.05" value="1.0" />
+    </div>
+
+    <div class="hint">
+      Tap/click ground to detonate there · Drag to orbit · Scroll/pinch to zoom
+    </div>
+  </div>
+
+  <div class="error-banner" id="errorBanner"></div>
+
+  <script>
+
+(function () {
+  "use strict";
+  const __shaders = (function () {
+/**
+ * Pure WebGL2 (#version 300 es) GLSL shader suite for a realistic ~2.6s 3D high-explosive detonation.
+ *
+ * Exports:
+ *  - VOLUMETRIC_VERT / VOLUMETRIC_FRAG : Raymarched 3D volumetric fireball & billowing soot plume
+ *  - SHOCKWAVE_VERT  / SHOCKWAVE_FRAG  : Supersonic Mach condensation dome / pressure wavefront
+ *  - FLASH_VERT      / FLASH_FRAG      : Camera-facing blinding initial blast glare & lens bloom
+ *  - GROUND_VERT     / GROUND_FRAG     : Procedural concrete/asphalt with scorch crater, embers & GGX firelight
+ *  - POST_VERT       / POST_FRAG       : Refractive shockwave distortion, 13-tap HDR bloom, ACES filmic & gamma
+ *
+ * Recommended Render States & Coordinate Conventions:
+ *  1. GROUND     : Opaque (blending disabled, depth test + depth write enabled). Plane at world y = 0.
+ *  2. VOLUMETRIC : Premultiplied alpha — gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA),
+ *                  gl.depthMask(false), depth test enabled. Render BACK faces (gl.cullFace(gl.FRONT))
+ *                  on a unit cube [-1, 1]^3 so the camera can safely fly inside the explosion volume.
+ *                  - Ground blast (uAirBurst = 0.0): place cube bottom (y_obj = -1) at world y = 0
+ *                    (e.g., cube center at (blastX, scale, blastZ), uniform scale = scale).
+ *                  - Mid-air burst (uAirBurst = 1.0): center cube on detonation point (blastX, blastY, blastZ).
+ *  3. SHOCKWAVE  : Additive — gl.blendFunc(gl.SRC_ALPHA, gl.ONE), gl.depthMask(false).
+ *  4. FLASH      : Additive — gl.blendFunc(gl.SRC_ALPHA, gl.ONE) (or gl.ONE, gl.ONE), gl.depthMask(false).
+ *                  Quad attribute aPosition in [-1, 1]^2 (vec2).
+ *  5. POST       : Fullscreen procedural triangle (gl.drawArrays(gl.TRIANGLES, 0, 3), no VBO required),
+ *                  blending & depth test disabled. Reads HDR scene color buffer (RGBA16F recommended).
+ */
+
+// ============================================================================
+// 1. VOLUMETRIC FIREBALL & BILLOWING SMOKE PLUME
+//    Blend mode: Premultiplied alpha -> gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+// ============================================================================
+
+const VOLUMETRIC_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+
+out vec3 vWorldPos;
+
+void main() {
+    vec4 worldPos = uModel * vec4(aPosition, 1.0);
+    vWorldPos = worldPos.xyz;
+    gl_Position = uProj * uView * worldPos;
+}
+`;
+
+const VOLUMETRIC_FRAG = `#version 300 es
+precision highp float;
+precision highp int;
+precision mediump sampler3D;
+
+in vec3 vWorldPos;
+
+uniform mat4 uModel;
+uniform mat4 uInvModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec3 uCamPos;
+uniform float uTime;
+uniform float uDuration;
+uniform float uSeed;
+uniform float uScale;
+uniform float uAirBurst;
+uniform float uQuality;
+uniform sampler3D uNoiseTex;
+
+out vec4 fragColor;
+
+// Orthonormal 3x3 rotation matrix between FBM octaves to eliminate axis-aligned grid artifacts
+const mat3 OCTAVE_ROT = mat3(
+     0.00,  0.80,  0.60,
+    -0.80,  0.36, -0.48,
+    -0.60, -0.48,  0.64
+);
+
+const vec3 WORLD_SUN_DIR = vec3(0.4454354, 0.8413779, 0.2969569); // normalize(vec3(0.45, 0.85, 0.30))
+const float INV_NOISE_RES = 1.0 / 32.0;
+
+// Interleaved Gradient Noise (Jimenez) for banding-free ray jitter
+float ign(vec2 p) {
+    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+    return fract(magic.z * fract(dot(p, magic.xy)));
+}
+
+// Hardware trilinear 3D value noise lookup with crisp contrast curve for bold cauliflower billows
+float noise3D(vec3 p) {
+    float raw = textureLod(uNoiseTex, p * INV_NOISE_RES, 0.0).r;
+    return smoothstep(0.22, 0.78, raw);
+}
+
+// 3-channel decorrelated 3D noise lookup in a single hardware fetch for domain warping
+vec3 noise3DVec(vec3 p) {
+    vec3 raw = textureLod(uNoiseTex, p * INV_NOISE_RES, 0.0).rgb;
+    return smoothstep(vec3(0.22), vec3(0.78), raw);
+}
+
+// Quality-scaled FBM returning vec2(smoothFbm, cauliflowerBillowFbm)
+// 3 octaves on Tablet/Balanced, 4 octaves on High
+vec2 fbmBillow(vec3 p, int octaves) {
+    float smoothSum = 0.0;
+    float billowSum = 0.0;
+    float amp = 0.54;
+    float norm = 0.0;
+
+    for (int i = 0; i < 4; ++i) {
+        if (i >= octaves) break;
+        float n = noise3D(p);
+        // Sharp V-creases at n = 0.5 with chunky, convex billowing domes on both sides
+        float crease = abs(n * 2.0 - 1.0);
+        float dome = crease * (2.0 - crease);
+        smoothSum += n * amp;
+        billowSum += dome * amp;
+        norm += amp;
+        p = OCTAVE_ROT * (p * 2.07) + vec3(13.7, -9.2, 5.4);
+        amp *= 0.50;
+    }
+
+    return vec2(smoothSum, billowSum) / norm;
+}
+
+// Ultra-fast 1-fetch / 2-fetch noise for directional shadow taps
+float fbmShadow(vec3 p, bool twoOctaves) {
+    float n0 = noise3D(p);
+    if (!twoOctaves) return n0;
+    p = OCTAVE_ROT * (p * 2.07) + vec3(13.7, -9.2, 5.4);
+    float n1 = noise3D(p);
+    return n0 * 0.67 + n1 * 0.33;
+}
+
+// Henyey-Greenstein scattering phase function for realistic sunlit smoke billows
+float hgPhase(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.01);
+    return (1.0 - g2) / (12.5663706 * denom * sqrt(denom));
+}
+
+// Polynomial smooth union for merging fireball cap, stem, and ground skirt
+float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / max(k, 1e-4), 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// Exact ray-AABB intersection in object space [-1, 1]^3
+vec2 intersectBox(vec3 ro, vec3 rd, vec3 boxMin, vec3 boxMax) {
+    vec3 safeRd = rd;
+    if (abs(safeRd.x) < 1e-6) safeRd.x = 1e-6;
+    if (abs(safeRd.y) < 1e-6) safeRd.y = 1e-6;
+    if (abs(safeRd.z) < 1e-6) safeRd.z = 1e-6;
+    vec3 invRd = 1.0 / safeRd;
+
+    vec3 t0 = (boxMin - ro) * invRd;
+    vec3 t1 = (boxMax - ro) * invRd;
+    vec3 tmin = min(t0, t1);
+    vec3 tmax = max(t0, t1);
+
+    float tNear = max(max(tmin.x, tmin.y), tmin.z);
+    float tFar = min(min(tmax.x, tmax.y), tmax.z);
+    return vec2(tNear, tFar);
+}
+
+// Physically inspired HDR blackbody thermal emission ramp:
+// 0.0 (charcoal soot) -> molten magma crimson -> saturated fire orange -> incandescent yellow-gold -> 5500K+ plasma
+vec3 blackbodyEmission(float temp) {
+    if (temp <= 0.06) return vec3(0.0);
+
+    vec3 c0 = vec3(0.0, 0.0, 0.0);
+    vec3 c1 = vec3(0.85, 0.028, 0.002);   // deep glowing magma crimson
+    vec3 c2 = vec3(3.40, 0.38, 0.015);    // intense saturated ordnance orange
+    vec3 c3 = vec3(7.80, 2.65, 0.22);     // blazing incandescent yellow-gold
+    vec3 c4 = vec3(15.20, 12.40, 8.20);   // superheated 5500K+ white-yellow plasma
+
+    vec3 col;
+    if (temp < 0.28) {
+        col = mix(c0, c1, smoothstep(0.06, 0.28, temp));
+    } else if (temp < 0.56) {
+        col = mix(c1, c2, smoothstep(0.28, 0.56, temp));
+    } else if (temp < 0.88) {
+        col = mix(c2, c3, smoothstep(0.56, 0.88, temp));
+    } else {
+        col = mix(c3, c4, smoothstep(0.88, 1.30, temp));
+    }
+
+    // Extra plasma overdrive during initial detonation flash
+    float plasmaOverdrive = max(temp - 1.20, 0.0);
+    col += vec3(11.5, 10.6, 9.2) * plasmaOverdrive;
+
+    return col;
+}
+
+// Asymmetric multi-jet ground blast SDF (4-lobe billowing crown + curling Mach-stem collar + pinched stem)
+float groundBlastSDF(vec3 pos, float p, float expand, vec3 seedOff, mat2 seedRot, out vec3 headCenterG) {
+    float riseG = pow(p, 0.62);
+    headCenterG = vec3(seedOff.x * 0.055, mix(-0.64, 0.22, riseG), seedOff.z * 0.055);
+    float headRadG = mix(0.11, 0.40, expand);
+
+    // Core mushroom cap (slightly oblate)
+    vec3 dMainVec = (pos - headCenterG) / vec3(1.06, 0.86, 1.06);
+    float dCrown = (length(dMainVec) - headRadG) * 0.86;
+
+    // 4 organically offset asymmetric pyroclastic sub-lobes bursting outward & upward
+    vec2 l1xz = seedRot * vec2(0.88, 0.34);
+    vec2 l2xz = seedRot * vec2(-0.74, 0.62);
+    vec2 l3xz = seedRot * vec2(0.08, -0.94);
+
+    vec3 lobe0 = headCenterG + vec3(seedOff.z * 0.07, headRadG * (0.44 + 0.10 * seedOff.y), -seedOff.x * 0.07);
+    vec3 lobe1 = headCenterG + vec3(l1xz.x, 0.14 + 0.08 * seedOff.x, l1xz.y) * (headRadG * 0.72);
+    vec3 lobe2 = headCenterG + vec3(l2xz.x, -0.05 + 0.09 * seedOff.y, l2xz.y) * (headRadG * 0.76);
+    vec3 lobe3 = headCenterG + vec3(l3xz.x, 0.08 - 0.08 * seedOff.z, l3xz.y) * (headRadG * 0.70);
+
+    float dL0 = length(pos - lobe0) - headRadG * 0.74;
+    float dL1 = length(pos - lobe1) - headRadG * 0.70;
+    float dL2 = length(pos - lobe2) - headRadG * 0.65;
+    float dL3 = length(pos - lobe3) - headRadG * 0.68;
+
+    dCrown = smin(dCrown, dL0, 0.13);
+    dCrown = smin(dCrown, dL1, 0.12);
+    dCrown = smin(dCrown, dL2, 0.12);
+    dCrown = smin(dCrown, dL3, 0.12);
+
+    // High-energy Mach-stem ground collar expanding along y_obj = -1 and curling upward at outer lip
+    vec2 collarCenterXZ = vec2(seedOff.x * 0.035, seedOff.z * 0.035);
+    float collarR = mix(0.14, 0.62, pow(p, 0.30));
+    float rXZ = length(pos.xz - collarCenterXZ);
+
+    vec3 dBaseVec = (pos - vec3(collarCenterXZ.x, mix(-0.88, -0.82, expand), collarCenterXZ.y)) / vec3(1.0, 0.28, 1.0);
+    float dBaseDisc = (length(dBaseVec) - collarR * 0.88) * 0.28;
+
+    float lipRingR = collarR * 0.84;
+    float lipY = mix(-0.86, -0.71, expand);
+    float lipTube = mix(0.055, 0.145, expand) * mix(1.0, 0.82, smoothstep(0.55, 1.0, p));
+    float dMachLip = length(vec2(rXZ - lipRingR, pos.y - lipY)) - lipTube;
+    float dCollar = smin(dBaseDisc, dMachLip, 0.11);
+
+    // Narrower pinched convective fiery stem feeding upward into the turbulent crown
+    float stemBot = -0.92;
+    float stemTop = max(stemBot + 0.02, headCenterG.y - headRadG * 0.10);
+    float stemY = clamp(pos.y, stemBot, stemTop);
+    float stemFrac = (stemY - stemBot) / max(stemTop - stemBot, 0.01);
+    float pinch = 0.80 + 0.34 * abs(stemFrac - 0.45);
+    float stemRad = mix(0.085, 0.185, expand) * mix(1.0, 0.56, smoothstep(0.32, 1.0, p)) * pinch;
+    vec2 stemAxisXZ = mix(collarCenterXZ, headCenterG.xz, stemFrac);
+    float dStem = length(pos - vec3(stemAxisXZ.x, stemY, stemAxisXZ.y)) - stemRad;
+
+    float dGround = smin(dCrown, dStem, 0.13);
+    dGround = smin(dGround, dCollar, 0.14);
+    // Flatten cleanly against the ground floor (y_obj = -0.97)
+    return max(dGround, -0.97 - pos.y);
+}
+
+// Asymmetric 5-jet mid-air burst SDF (jagged, violent radial lobes — never a plain sphere)
+float airBurstSDF(vec3 pos, float p, float expand, vec3 seedOff, mat2 seedRot, out vec3 headCenterA) {
+    headCenterA = vec3(seedOff.x * 0.05, mix(0.0, 0.12, pow(p, 0.72)), seedOff.z * 0.05);
+    float headRadA = mix(0.11, 0.42, expand);
+    float dAir = length(pos - headCenterA) - headRadA;
+
+    vec2 j1 = seedRot * vec2(0.86, 0.32);
+    vec2 j2 = seedRot * vec2(-0.78, 0.54);
+    vec2 j3 = seedRot * vec2(-0.18, -0.92);
+    vec2 j4 = seedRot * vec2(0.56, -0.64);
+    vec2 j5 = seedRot * vec2(-0.42, 0.28);
+
+    vec3 d1 = normalize(vec3(j1.x, 0.52 + 0.18 * seedOff.y, j1.y));
+    vec3 d2 = normalize(vec3(j2.x, -0.46 + 0.16 * seedOff.x, j2.y));
+    vec3 d3 = normalize(vec3(j3.x, 0.38 - 0.18 * seedOff.z, j3.y));
+    vec3 d4 = normalize(vec3(j4.x, -0.55 - 0.14 * seedOff.y, j4.y));
+    vec3 d5 = normalize(vec3(j5.x * 0.55, 0.92, j5.y * 0.55));
+
+    float dJet1 = length(pos - (headCenterA + d1 * (headRadA * 0.68))) - headRadA * 0.62;
+    float dJet2 = length(pos - (headCenterA + d2 * (headRadA * 0.64))) - headRadA * 0.58;
+    float dJet3 = length(pos - (headCenterA + d3 * (headRadA * 0.70))) - headRadA * 0.56;
+    float dJet4 = length(pos - (headCenterA + d4 * (headRadA * 0.60))) - headRadA * 0.60;
+    float dJet5 = length(pos - (headCenterA + d5 * (headRadA * 0.62))) - headRadA * 0.58;
+
+    dAir = smin(dAir, dJet1, 0.11);
+    dAir = smin(dAir, dJet2, 0.11);
+    dAir = smin(dAir, dJet3, 0.11);
+    dAir = smin(dAir, dJet4, 0.11);
+    dAir = smin(dAir, dJet5, 0.11);
+    return dAir;
+}
+
+// Base analytic SDF of the evolving blast envelope (branch-skips inactive mode for mobile speed)
+float blastEnvelopeSDF(vec3 pos, float p, float expand, float air, vec3 seedOff, mat2 seedRot, out vec3 coreCenter) {
+    if (air < 0.01) {
+        return groundBlastSDF(pos, p, expand, seedOff, seedRot, coreCenter);
+    }
+    if (air > 0.99) {
+        return airBurstSDF(pos, p, expand, seedOff, seedRot, coreCenter);
+    }
+    vec3 headCenterG;
+    vec3 headCenterA;
+    float dG = groundBlastSDF(pos, p, expand, seedOff, seedRot, headCenterG);
+    float dA = airBurstSDF(pos, p, expand, seedOff, seedRot, headCenterA);
+    coreCenter = mix(headCenterG, headCenterA, air);
+    return mix(dG, dA, air);
+}
+
+// Compute advected turbulence coordinates with strong toroidal vortex curl-up & Mach-stem roll
+vec3 advectCoords(vec3 pos, vec3 coreCenter, float p, float expand, float air, vec3 seedShift) {
+    vec3 rel = pos - coreCenter;
+    float rXZ = length(rel.xz);
+    vec2 radDir = rel.xz / max(rXZ, 1e-4);
+
+    // Vigorous toroidal vortex ring: churns upward in stem, rolls outward over cap, curls under rim
+    float torusR = mix(0.14, 0.34, expand);
+    vec2 torusVec = vec2(rXZ - torusR, rel.y);
+    float vortexMask = exp(-dot(torusVec, torusVec) * 3.8);
+    float curlAmount = mix(1.32, 0.52, air) * pow(p, 0.58) * vortexMask;
+    vec3 vortexAdvect = vec3(radDir.x * torusVec.y, -torusVec.x, radDir.y * torusVec.y) * curlAmount;
+
+    // Ground Mach-stem collar roll: surges radially outward along the ground and curls up at the lip
+    float groundRollMask = (1.0 - air) * smoothstep(-0.42, -0.82, pos.y);
+    float lipR = mix(0.14, 0.54, pow(p, 0.30));
+    vec2 lipVec = vec2(rXZ - lipR, pos.y + 0.78);
+    vec3 collarAdvect = vec3(radDir.x * (lipVec.y - 0.35), -lipVec.x * 0.85, radDir.y * (lipVec.y - 0.35))
+                      * (groundRollMask * expand * 0.65);
+
+    // Radial blast burst advection + steady buoyant upward rise
+    vec3 radialDir = rel / max(length(rel), 1e-4);
+    vec3 radialAdvect = -radialDir * (expand * 0.52);
+    vec3 riseAdvect = vec3(0.0, -p * mix(0.92, 0.42, air), 0.0);
+
+    // Crisp pyroclastic turbulence frequency
+    float freq = mix(2.95, 2.35, expand);
+    vec3 q = (pos + vortexAdvect + collarAdvect + radialAdvect + riseAdvect) * freq + seedShift;
+
+    // Single hardware RGB texture fetch domain warp for rolling Kelvin-Helmholtz eddies
+    vec3 w = noise3DVec(q * 0.68 + vec3(0.0, -p * 1.85, 0.0)) - 0.5;
+    q += w * mix(0.44, 0.96, expand);
+
+    return q;
+}
+
+// Fast density-only evaluation for directional sun-shadow taps
+float sampleShadowDensity(vec3 pos, float p, float expand, float air, vec3 seedOff, mat2 seedRot, vec3 seedShift, bool twoOctaves) {
+    vec3 boxDist = 1.0 - abs(pos);
+    float minBox = min(min(boxDist.x, boxDist.y), boxDist.z);
+    if (minBox <= 0.0) return 0.0;
+
+    vec3 coreCenter;
+    float sdf = blastEnvelopeSDF(pos, p, expand, air, seedOff, seedRot, coreCenter);
+    if (sdf > 0.36) return 0.0;
+
+    vec3 q = (pos - vec3(0.0, p * mix(0.75, 0.30, air), 0.0)) * 2.55 + seedShift;
+    float n = fbmShadow(q, twoOctaves);
+    float d = sdf - (n - 0.48) * mix(0.22, 0.40, expand);
+    float dissipate = smoothstep(0.58, 1.0, p);
+    d += dissipate * 0.36;
+
+    float edgeFade = smoothstep(0.0, 0.14, minBox);
+    float fadeOut = smoothstep(1.0, 0.78, p);
+    return smoothstep(0.05, -0.20, d) * edgeFade * fadeOut;
+}
+
+void main() {
+    float dur = max(uDuration, 0.001);
+    float p = clamp(uTime / dur, 0.0, 1.0);
+    if (uTime <= 0.0001 || p >= 0.999) {
+        discard;
+    }
+
+    // Transform camera and fragment ray into object space [-1, 1]^3
+    vec3 ro = (uInvModel * vec4(uCamPos, 1.0)).xyz;
+    vec3 fragObj = (uInvModel * vec4(vWorldPos, 1.0)).xyz;
+    vec3 rayVec = fragObj - ro;
+    float rayVecLen = length(rayVec);
+    if (rayVecLen < 1e-6) {
+        discard;
+    }
+    vec3 rd = rayVec / rayVecLen;
+
+    vec2 hit = intersectBox(ro, rd, vec3(-1.0), vec3(1.0));
+    float tNear = max(hit.x, 0.0);
+    float tFar = hit.y;
+    if (tFar <= tNear) {
+        discard;
+    }
+
+    // Physical timeline parameters
+    float air = clamp(uAirBurst, 0.0, 1.0);
+    float expand = pow(p, 0.32); // Sedov-Taylor violent supersonic initial expansion
+    float onset = smoothstep(0.0, 0.012, p);
+    float fadeOut = smoothstep(1.0, 0.78, p);
+    float dissipate = smoothstep(0.58, 1.0, p);
+
+    // Per-detonation seed variation & lobe orientation
+    vec3 seedShift = vec3(
+        fract(uSeed * 13.37) * 37.0,
+        fract(uSeed * 29.71) * 37.0,
+        fract(uSeed * 47.19) * 37.0
+    );
+    vec3 seedOff = vec3(
+        fract(uSeed * 7.13) * 2.0 - 1.0,
+        fract(uSeed * 19.41) * 2.0 - 1.0,
+        fract(uSeed * 31.83) * 2.0 - 1.0
+    );
+    float seedAngle = fract(uSeed * 5.71) * 6.2831853;
+    float ca = cos(seedAngle);
+    float sa = sin(seedAngle);
+    mat2 seedRot = mat2(ca, -sa, sa, ca);
+
+    // Transform world sun direction into object space so smoke shading stays world-consistent
+    vec3 sunDirObj = normalize(mat3(uInvModel) * WORLD_SUN_DIR);
+
+    // Physically authentic fire-to-smoke timeline (ZERO lingering fire past p = 0.75!)
+    // 0.00->0.12: blinding plasma flash | 0.08->0.50: roaring fireball + black soot caps
+    // 0.45->0.75: glowing magma veins + internal smoke bounce | 0.70->1.00: pure soot dissipation
+    float flashBoost = exp(-p * 22.0) * 1.48;
+    float fireCutoff = smoothstep(0.75, 0.60, p);
+    float coreHeat = exp(-p * 2.15) * smoothstep(0.76, 0.50, p);
+    float surfaceFireEnv = smoothstep(0.54, 0.16, p);
+    float veinWindow = smoothstep(0.03, 0.14, p) * smoothstep(0.74, 0.40, p);
+    float sootCrustAge = smoothstep(0.06, 0.28, p);
+    float sootCoolExtra = smoothstep(0.20, 0.52, p);
+
+    // Quality-adaptive raymarching setup (24 steps on Tablet, 30 on Balanced, 40 on High)
+    float qLevel = clamp(uQuality, 0.0, 1.0);
+    int steps = (qLevel < 0.3) ? 24 : ((qLevel < 0.75) ? 30 : 40);
+    int fbmOcts = (qLevel >= 0.75) ? 4 : 3;
+    bool highShadow = (qLevel >= 0.75);
+    float transCutoff = mix(0.04, 0.015, qLevel);
+
+    float rayLen = tFar - tNear;
+    float stepSize = rayLen / float(steps);
+    float jitter = ign(gl_FragCoord.xy + vec2(fract(uSeed * 17.3) * 19.0));
+    float t = tNear + stepSize * jitter;
+
+    // Dense optical depth creates dramatic pitch-black soot caps over blazing interior fire
+    float scaleFactor = clamp(pow(max(uScale, 0.25), 0.15), 0.82, 1.35);
+    float extinctionCoeff = mix(6.8, 7.8, smoothstep(0.12, 0.85, p)) * scaleFactor;
+
+    // Deep charcoal hydrocarbon soot early/mid, lightening subtly as plume dilutes late
+    vec3 smokeAlbedo = mix(vec3(0.055, 0.052, 0.050), vec3(0.185, 0.178, 0.172), smoothstep(0.28, 0.94, p));
+    vec3 sunColor = vec3(1.32, 1.16, 0.98);
+    vec3 skyAmbient = vec3(0.068, 0.094, 0.148); // cool twilight sky shadow fill
+    vec3 groundBounce = vec3(0.042, 0.038, 0.036);
+
+    // Dual-lobe Henyey-Greenstein phase function (crisp backlit silver lining + soft front scatter)
+    float cosTheta = dot(rd, sunDirObj);
+    float hgForward = hgPhase(cosTheta, 0.56);
+    float hgBack = hgPhase(cosTheta, -0.22);
+    float sunPhase = clamp(mix(hgBack, hgForward, 0.42) * 8.5 + 0.45, 0.45, 2.55);
+
+    // Internal firelight envelope & color (extinguishes cleanly by p = 0.75)
+    float fireLightEnv = (coreHeat * 3.10 + flashBoost * 2.50) * smoothstep(0.75, 0.54, p);
+    vec3 internalFireColor = mix(vec3(2.95, 0.44, 0.04), vec3(3.55, 1.32, 0.24), smoothstep(0.54, 0.08, p));
+
+    vec3 accumRgb = vec3(0.0);
+    float transmittance = 1.0;
+
+    for (int i = 0; i < 40; ++i) {
+        if (i >= steps || transmittance < transCutoff) break;
+
+        vec3 pos = ro + rd * t;
+        t += stepSize;
+
+        vec3 boxDist = 1.0 - abs(pos);
+        float minBox = min(min(boxDist.x, boxDist.y), boxDist.z);
+        if (minBox <= 0.0) continue;
+
+        vec3 coreCenter;
+        float sdf = blastEnvelopeSDF(pos, p, expand, air, seedOff, seedRot, coreCenter);
+
+        // Quick conservative skip outside max displacement envelope
+        if (sdf > 0.40) continue;
+
+        // Turbulent domain-warped FBM + crisp cauliflower billow lobes
+        vec3 q = advectCoords(pos, coreCenter, p, expand, air, seedShift);
+        vec2 fb = fbmBillow(q, fbmOcts);
+        float smoothN = fb.x;
+        float billowN = fb.y;
+
+        // Bold cauliflower dome protrusions + razor-sharp recessed fissures
+        float dispAmp = mix(0.18, 0.36, expand);
+        float displace = (smoothN - 0.48) * dispAmp + (billowN - 0.58) * (0.18 + 0.10 * expand);
+        float d = sdf - displace;
+
+        // Organic wispy erosion during pure soot dissipation (p: 0.58 -> 1.0)
+        d += dissipate * (0.22 + 0.38 * (1.0 - billowN));
+
+        // Soft box edge fade to prevent clipping against [-1, 1]^3 walls
+        float edgeFade = smoothstep(0.0, 0.14, minBox);
+        float rawDensity = smoothstep(0.05, -0.20, d) * edgeFade * onset * fadeOut;
+
+        if (rawDensity <= 0.003) continue;
+
+        // Dense chunky cauliflower lobe modulation
+        float density = rawDensity * (0.54 + 0.46 * billowN);
+
+        // --- Physically Authentic Thermal & Soot-Crust Field ---
+        float depthIn = clamp(-d / 0.28, 0.0, 1.0);
+        vec3 toCore = pos - coreCenter;
+        float coreDist2 = dot(toCore, toCore);
+        float coreProx = exp(-coreDist2 / max(0.055 + 0.22 * expand * expand, 0.01));
+
+        // Sharp clefts between cauliflower domes expose blazing molten orange-gold fire
+        float crevice = smoothstep(0.76, 0.34, billowN);
+        // Cooling outer raised domes form pitch-dark charcoal soot caps for dramatic movie contrast
+        float sootCap = smoothstep(0.56, 0.84, billowN) * (1.0 - depthIn * 0.72) * sootCrustAge;
+        // Turbulent eruptive flame pockets breaking through the soot crust during 0.06 -> 0.50
+        float flameBurst = smoothstep(0.46, 0.78, smoothN) * surfaceFireEnv;
+        // Ground Mach-stem outer skirt cools slightly earlier into dusty smoke than the fiery crown
+        float skirtCool = mix(0.62 + 0.38 * smoothstep(-0.96, -0.56, pos.y), 1.0, air);
+
+        float innerFire = coreHeat * (0.34 + 1.15 * depthIn + 0.95 * coreProx);
+        float fissureFire = crevice * veinWindow * (0.30 + 0.64 * coreProx + 0.44 * depthIn) * (0.55 + 0.65 * coreHeat);
+        float surfaceFire = flameBurst * (0.52 + 0.66 * coreProx + 0.45 * crevice);
+        float flashCore = flashBoost * (0.72 + 0.68 * coreProx);
+
+        float rawTemp = (innerFire + fissureFire + surfaceFire) * skirtCool + flashCore;
+        float temp = max(rawTemp - sootCap * (0.58 + 0.36 * sootCoolExtra), 0.0) * fireCutoff;
+
+        // --- Volumetric Absorption & Scattering ---
+        float stepTrans = exp(-density * stepSize * extinctionCoeff);
+        float stepAlpha = 1.0 - stepTrans;
+
+        // Compute directional sunlight + Beer-Lambert self-shadowing + internal fire bounce
+        vec3 scatterLight = vec3(0.0);
+        if (temp < 1.18) {
+            float sh1 = sampleShadowDensity(pos + sunDirObj * 0.11, p, expand, air, seedOff, seedRot, seedShift, highShadow);
+            float sunShadow;
+            if (highShadow) {
+                float sh2 = sampleShadowDensity(pos + sunDirObj * 0.25, p, expand, air, seedOff, seedRot, seedShift, true);
+                sunShadow = exp(-(sh1 * 1.45 + sh2 * 2.25));
+            } else {
+                sunShadow = exp(-sh1 * 3.10);
+            }
+
+            // Crisp sunlit cauliflower tops & deep charcoal recessed folds
+            float billowAO = 0.46 + 0.54 * billowN;
+            float powder = 0.32 + 0.68 * (1.0 - exp(-density * 3.0));
+            float hemi = clamp(pos.y * 0.5 + 0.5, 0.0, 1.0);
+
+            vec3 directSun = sunColor * sunShadow * powder * sunPhase * billowAO * 1.12;
+            vec3 ambient = mix(groundBounce, skyAmbient, hemi) * (0.48 + 0.52 * sunShadow) * (0.65 + 0.35 * billowN);
+
+            // Warm orange-red core bounce light illuminating surrounding dark smoke undersides from within
+            vec3 internalFire = vec3(0.0);
+            if (fireLightEnv > 0.001) {
+                float coreFalloff = 1.0 / (0.09 + coreDist2 * 5.2);
+                float undersideBoost = 0.72 + 0.58 * clamp(-toCore.y * 1.55 + 0.38, 0.0, 1.0);
+                internalFire = internalFireColor * fireLightEnv * coreFalloff * (0.38 + 0.92 * crevice) * undersideBoost;
+            }
+
+            scatterLight = smokeAlbedo * (directSun + ambient) + smokeAlbedo * internalFire * 1.85;
+        }
+
+        // Step-consistent blackbody emission so blazing core & fissures shine crisply across all quality tiers
+        vec3 emission = blackbodyEmission(temp) * (stepAlpha * 1.38 + density * stepSize * 1.15);
+
+        // Premultiplied front-to-back compositing
+        accumRgb += transmittance * (scatterLight * stepAlpha + emission);
+        transmittance *= stepTrans;
+    }
+
+    float alpha = clamp(1.0 - transmittance, 0.0, 1.0);
+    if (alpha < 0.001 && dot(accumRgb, vec3(1.0)) < 0.001) {
+        discard;
+    }
+
+    // Premultiplied RGBA output (expects gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA))
+    fragColor = vec4(accumRgb, alpha);
+}
+`;
+
+// ============================================================================
+// 2. SUPERSONIC MACH CONDENSATION DOME / SHOCKWAVE SHELL
+//    Blend mode: Additive -> gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
+// ============================================================================
+
+const SHOCKWAVE_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec3 vLocalPos;
+
+void main() {
+    vec4 worldPos = uModel * vec4(aPosition, 1.0);
+    vWorldPos = worldPos.xyz;
+    vWorldNormal = normalize(mat3(uModel) * aNormal);
+    vLocalPos = aPosition;
+    gl_Position = uProj * uView * worldPos;
+}
+`;
+
+const SHOCKWAVE_FRAG = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec3 vLocalPos;
+
+uniform vec3 uCamPos;
+uniform float uProgress;
+uniform float uIntensity;
+
+out vec4 fragColor;
+
+float hash13(vec3 p3) {
+    p3 = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.zyx + 31.32);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float noise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+
+    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
+
+    return mix(
+        mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+        mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y),
+        u.z
+    );
+}
+
+void main() {
+    float p = clamp(uProgress, 0.0, 1.0);
+    if (p <= 0.001 || p >= 0.999 || uIntensity <= 0.001) {
+        discard;
+    }
+
+    vec3 V = normalize(uCamPos - vWorldPos);
+    vec3 N = normalize(vWorldNormal);
+    float ndotv = abs(dot(N, V));
+
+    // Razor-thin refractive Fresnel condensation rim + subtle Wilson vapor shell
+    float fresnel = pow(max(1.0 - ndotv, 0.0), 3.8);
+    float machRim = pow(max(1.0 - ndotv, 0.0), 9.0);
+
+    // Fine atmospheric vapor wisps along the shock front
+    vec3 unitLocal = normalize(vLocalPos);
+    vec3 np = unitLocal * 5.2 + vec3(0.0, -p * 2.6, p * 1.6);
+    float vapor = noise3D(np) * 0.62 + noise3D(np * 2.4 + vec3(7.1, -4.3, 2.9)) * 0.38;
+
+    // Subtle radial Mach-stem compression ripple where the shock dome reflects off the ground
+    float groundBand = exp(-pow(max(vWorldPos.y, 0.0) * 1.15, 2.0)) * smoothstep(-0.08, 0.03, vWorldPos.y);
+    float groundRipple = (0.5 + 0.5 * sin(vLocalPos.y * 36.0 - p * 34.0 + vapor * 4.5)) * groundBand * 0.42;
+
+    // Clean clip below ground plane
+    float groundMask = smoothstep(-0.12, 0.04, vWorldPos.y);
+
+    // Crisp instantaneous supersonic onset & rapid physical attenuation (never opaque or cartoony)
+    float envelope = smoothstep(0.0, 0.035, p) * pow(max(1.0 - p, 0.0), 2.55);
+
+    float density = (fresnel * (0.26 + 0.48 * vapor) + machRim * 0.88 + groundRipple * (0.35 + 0.65 * fresnel))
+                  * envelope * groundMask;
+
+    // Brief warm reflection from initial flash cooling instantly to crisp supersonic condensation white-blue
+    vec3 warmTint = vec3(1.25, 0.96, 0.78);
+    vec3 vaporTint = vec3(0.76, 0.88, 1.00);
+    vec3 color = mix(warmTint, vaporTint, smoothstep(0.0, 0.24, p));
+    color += vec3(0.48, 0.56, 0.66) * machRim;
+
+    float alpha = clamp(density * uIntensity * 0.78, 0.0, 0.62);
+    if (alpha < 0.002) discard;
+
+    // Additive blending expects gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
+    fragColor = vec4(color * (0.82 + 0.42 * uIntensity), alpha);
+}
+`;
+
+// ============================================================================
+// 3. DETONATION FLASH BILLBOARD & ANAMORPHIC LENS BLOOM
+//    Blend mode: Additive -> gl.blendFunc(gl.SRC_ALPHA, gl.ONE) or (gl.ONE, gl.ONE)
+// ============================================================================
+
+const FLASH_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aPosition; // [-1, 1]^2 billboard quad
+
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec3 uCenter;
+uniform float uSize;
+
+out vec2 vUv;
+
+void main() {
+    // Extract camera right & up basis vectors from view matrix rows
+    vec3 camRight = vec3(uView[0][0], uView[1][0], uView[2][0]);
+    vec3 camUp    = vec3(uView[0][1], uView[1][1], uView[2][1]);
+
+    vec3 worldPos = uCenter + (camRight * aPosition.x + camUp * aPosition.y) * uSize;
+    vUv = aPosition;
+    gl_Position = uProj * uView * vec4(worldPos, 1.0);
+}
+`;
+
+const FLASH_FRAG = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform float uIntensity;
+uniform vec3 uColor;
+
+out vec4 fragColor;
+
+void main() {
+    if (uIntensity <= 0.001) {
+        discard;
+    }
+
+    float r = length(vUv);
+    if (r >= 1.0) {
+        discard;
+    }
+
+    // Smooth boundary mask to guarantee zero visible quad edge
+    float edgeMask = smoothstep(1.0, 0.72, r);
+
+    // Blinding exponential glare core + wide atmospheric scatter halo
+    float core = exp(-r * r * 36.0) * 4.2;
+    float innerHalo = exp(-r * 6.5) * 1.25;
+    float outerHalo = exp(-r * 2.9) * 0.36;
+
+    // Subtle cinema anamorphic horizontal lens flare streak
+    float anamorphic = exp(-abs(vUv.y) * 28.0) * exp(-abs(vUv.x) * 2.4) * 0.78;
+    float anamorphicFine = exp(-abs(vUv.y) * 65.0) * exp(-abs(vUv.x) * 1.9) * 0.45;
+
+    // Subtle 6-blade camera aperture starburst
+    float angle = atan(vUv.y, vUv.x + 1e-6);
+    float rays = pow(abs(cos(angle * 3.0)), 16.0) * exp(-r * 4.6) * 0.42;
+    float rays2 = pow(abs(cos(angle * 3.0 + 0.5236)), 20.0) * exp(-r * 5.8) * 0.22;
+
+    // Blend hot white plasma core into warm blast color and cool-amber anamorphic tint
+    vec3 whiteCore = vec3(1.0, 0.98, 0.94);
+    vec3 streakColor = mix(uColor, vec3(1.0, 0.84, 0.62), 0.55);
+
+    vec3 glow = whiteCore * core
+              + mix(whiteCore, uColor, 0.45) * innerHalo
+              + uColor * (outerHalo + rays + rays2)
+              + streakColor * (anamorphic + anamorphicFine);
+
+    vec3 finalRgb = glow * edgeMask * uIntensity;
+    if (dot(finalRgb, vec3(1.0)) < 0.001) {
+        discard;
+    }
+
+    // Alpha = 1.0 with edge-attenuated HDR RGB works identically under (SRC_ALPHA, ONE) and (ONE, ONE)
+    fragColor = vec4(finalRgb, 1.0);
+}
+`;
+
+// ============================================================================
+// 4. WEATHERED CONCRETE/ASPHALT GROUND PLANE WITH BLAST SCORCH & EMBERS
+//    Blend mode: Opaque (blending disabled, depth write enabled)
+// ============================================================================
+
+const GROUND_VERT = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+
+uniform mat4 uView;
+uniform mat4 uProj;
+
+out vec3 vWorldPos;
+
+void main() {
+    vWorldPos = aPosition;
+    gl_Position = uProj * uView * vec4(aPosition, 1.0);
+}
+`;
+
+const GROUND_FRAG = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+
+uniform vec3 uCamPos;
+uniform vec3 uLightPos;
+uniform vec3 uLightColor;
+uniform float uLightIntensity;
+uniform vec3 uScorchPos;
+uniform float uScorchRadius;
+uniform float uScorchAlpha;
+uniform float uEmberGlow;
+
+out vec4 fragColor;
+
+const float PI = 3.14159265;
+const vec3 SKY_FOG_COLOR = vec3(0.035, 0.042, 0.058);
+const vec3 MOON_DIR = vec3(0.4454354, 0.8413779, 0.2969569); // normalize(vec3(0.45, 0.85, 0.30))
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float noise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+
+    float a = hash12(i + vec2(0.0, 0.0));
+    float b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0));
+    float d = hash12(i + vec2(1.0, 1.0));
+
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm2D(vec2 p) {
+    float sum = 0.0;
+    float amp = 0.5;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 4; ++i) {
+        sum += noise2D(p) * amp;
+        p = rot * p * 2.03 + vec2(11.7, 5.3);
+        amp *= 0.5;
+    }
+    return sum;
+}
+
+// Micro-height for weathered concrete bump mapping
+float concreteHeight(vec2 xz) {
+    float macro = noise2D(xz * 0.32);
+    float mid = noise2D(xz * 2.15) * 0.55;
+    float grit = noise2D(xz * 11.5) * 0.25;
+    return macro * 0.5 + mid * 0.35 + grit * 0.15;
+}
+
+// Anti-aliased tactical scale grid using screen-space derivatives
+float gridLine(vec2 coord, float spacing, float thickness) {
+    vec2 scaled = coord / spacing;
+    vec2 grid = abs(fract(scaled - 0.5) - 0.5) / max(fwidth(scaled), vec2(1e-4));
+    float line = min(grid.x, grid.y);
+    return 1.0 - smoothstep(thickness * 0.5, thickness * 0.5 + 1.0, line);
+}
+
+// GGX / Trowbridge-Reitz normal distribution function
+float distributionGGX(float NdotH, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * denom * denom, 1e-5);
+}
+
+// Schlick-GGX geometry term
+float geometrySchlickGGX(float NdotV, float roughness) {
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / max(NdotV * (1.0 - k) + k, 1e-5);
+}
+
+void main() {
+    vec2 xz = vWorldPos.xz;
+    vec3 toCam = uCamPos - vWorldPos;
+    float camDist = length(toCam);
+    vec3 V = toCam / max(camDist, 1e-4);
+
+    // --- 1. Procedural Weathered Concrete / Asphalt Surface ---
+    float macroWeather = fbm2D(xz * 0.18);
+    float aggregate = fbm2D(xz * 1.9 + vec2(17.2, -9.4));
+    float fineGrit = noise2D(xz * 14.0);
+
+    // Subtle expansion-joint concrete slabs
+    float slabSeam = gridLine(xz, 8.0, 1.2) * smoothstep(55.0, 8.0, camDist);
+
+    vec3 baseConcrete = mix(vec3(0.072, 0.075, 0.080), vec3(0.118, 0.116, 0.112), macroWeather);
+    baseConcrete *= 0.82 + 0.34 * aggregate;
+    baseConcrete *= 0.92 + 0.14 * fineGrit;
+    baseConcrete *= 1.0 - slabSeam * 0.32;
+
+    // Subtle distance-faded tactical scale grid (major 4m, minor 1m)
+    float gridFade = smoothstep(52.0, 5.0, camDist);
+    float majorGrid = gridLine(xz, 4.0, 1.0) * 0.14 * gridFade;
+    float minorGrid = gridLine(xz, 1.0, 0.85) * 0.055 * smoothstep(26.0, 3.0, camDist);
+    baseConcrete += vec3(0.16, 0.21, 0.27) * (majorGrid + minorGrid);
+
+    // Procedural bump normal from concrete micro-height
+    float eps = 0.045;
+    float hC = concreteHeight(xz);
+    float hX = concreteHeight(xz + vec2(eps, 0.0));
+    float hZ = concreteHeight(xz + vec2(0.0, eps));
+    float bumpStrength = 0.22 * smoothstep(45.0, 4.0, camDist);
+    vec3 N = normalize(vec3((hC - hX) / eps * bumpStrength, 1.0, (hC - hZ) / eps * bumpStrength));
+
+    // Spatially varying roughness (smoother worn patches catch crisp grazing firelight reflections)
+    float roughness = clamp(0.46 + 0.34 * aggregate - 0.14 * macroWeather, 0.28, 0.88);
+
+    // --- 2. Radial Charred Blast Crater, Soot Rays & Cooling Slag Hairlines ---
+    vec2 scorchVec = xz - uScorchPos.xz;
+    float scorchDist = length(scorchVec);
+    float scorchRad = max(uScorchRadius, 0.001);
+    vec2 radialDir = scorchVec / max(scorchDist, 1e-4);
+
+    // Seamless 360-degree radial charred blast streaks + turbulent soot boundary
+    float streakBroad = fbm2D(radialDir * 3.8 + vec2(scorchDist * 0.14, -scorchDist * 0.11));
+    float streakFine = noise2D(radialDir * 11.5 + vec2(scorchDist * 0.22, scorchDist * 0.18));
+    float boundaryNoise = fbm2D(scorchVec * 1.15 + vec2(5.2, -3.7));
+    float normDist = scorchDist / scorchRad;
+    float rayMask = smoothstep(0.32, 0.78, streakBroad * 0.68 + streakFine * 0.32);
+    float warpedDist = normDist + (boundaryNoise - 0.5) * 0.34 - (rayMask - 0.45) * 0.36;
+
+    float scorchAlpha = clamp(uScorchAlpha, 0.0, 1.0);
+    float scorchMask = smoothstep(1.18, 0.16, warpedDist) * scorchAlpha;
+    float blastStreaks = smoothstep(1.52, 0.35, normDist) * smoothstep(0.18, 0.48, normDist) * rayMask * scorchAlpha;
+    float sootRing = smoothstep(1.24, 0.78, warpedDist) * smoothstep(0.38, 0.74, warpedDist) * scorchAlpha;
+    float innerCrater = smoothstep(0.56, 0.05, warpedDist) * scorchAlpha;
+    float ashRing = smoothstep(1.42, 0.94, warpedDist) * smoothstep(0.62, 0.98, warpedDist) * scorchAlpha;
+
+    // Deep matte carbonized soot crater + charred radial blast streaks + pulverized ash rim
+    vec3 albedo = mix(baseConcrete, vec3(0.012, 0.011, 0.011), clamp(scorchMask * 0.94 + blastStreaks * 0.58, 0.0, 0.96));
+    albedo = mix(albedo, vec3(0.008, 0.008, 0.008), sootRing * 0.42);
+    albedo = mix(albedo, vec3(0.11, 0.105, 0.10), ashRing * 0.22);
+    roughness = mix(roughness, 0.94, clamp(scorchMask * 0.82 + blastStreaks * 0.45, 0.0, 0.92));
+
+    // Brief, realistic cooling slag cracks inside crater (no bright lingering neon ground fire)
+    vec3 emberEmission = vec3(0.0);
+    float slagHeat = pow(clamp(uEmberGlow, 0.0, 1.0), 2.6);
+    if (slagHeat > 0.004 && normDist < 0.85) {
+        float crackField = 1.0 - abs(fbm2D(scorchVec * 3.1 + vec2(2.1, 8.4)) * 2.0 - 1.0);
+        float fineCracks = pow(clamp(crackField, 0.0, 1.0), 9.5);
+        float craterCore = smoothstep(0.72, 0.06, warpedDist);
+        vec3 coolingSlagCol = mix(vec3(0.55, 0.032, 0.004), vec3(1.95, 0.34, 0.025), slagHeat);
+        emberEmission = coolingSlagCol * fineCracks * craterCore * slagHeat * scorchAlpha;
+    }
+
+    // --- 3. Physically Inspired Lighting (GGX Specular + Diffuse) ---
+    // Twilight ambient + subtle moonlight fill
+    float NdotMoon = max(dot(N, MOON_DIR), 0.0);
+    vec3 Hmoon = normalize(MOON_DIR + V);
+    float moonSpec = distributionGGX(max(dot(N, Hmoon), 0.0), roughness) * 0.035;
+    vec3 color = albedo * (vec3(0.16, 0.19, 0.26) + vec3(0.22, 0.25, 0.33) * NdotMoon)
+               + vec3(0.14, 0.17, 0.24) * moonSpec;
+
+    // Dynamic explosion fireball point light
+    if (uLightIntensity > 0.001) {
+        vec3 toLight = uLightPos - vWorldPos;
+        float lightDist = length(toLight);
+        vec3 L = toLight / max(lightDist, 1e-4);
+
+        // Smooth physical falloff (avoids harsh singularity right under blast)
+        float atten = uLightIntensity / (1.0 + 0.055 * lightDist + 0.018 * lightDist * lightDist);
+        float NdotL = max(dot(N, L), 0.0);
+        float NdotV = max(dot(N, V), 0.001);
+
+        vec3 H = normalize(L + V);
+        float NdotH = max(dot(N, H), 0.0);
+        float VdotH = max(dot(V, H), 0.0);
+
+        // Cook-Torrance GGX specular with dielectric Fresnel (F0 = 0.04)
+        float D = distributionGGX(NdotH, roughness);
+        float G = geometrySchlickGGX(NdotV, roughness) * geometrySchlickGGX(NdotL, roughness);
+        float F = 0.04 + 0.96 * pow(max(1.0 - VdotH, 0.0), 5.0);
+
+        float spec = (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
+        vec3 diffuse = (1.0 - F) * albedo / PI;
+
+        // Slight soft wrap on diffuse for large volumetric fireball area-light feel + crisp asphalt fire reflection
+        float areaWrap = max((dot(N, L) + 0.18) / 1.18, 0.0);
+        color += (diffuse * areaWrap * 2.55 + vec3(spec) * NdotL * 1.35) * uLightColor * atten;
+    }
+
+    // Add hot crater ember glow + subtle darkening in deep crater pit
+    color *= 1.0 - innerCrater * 0.25;
+    color += emberEmission;
+
+    // --- 4. Atmospheric Distance Fog into Twilight Sky ---
+    float fogFactor = 1.0 - exp(-pow(camDist * 0.0175, 1.85));
+    // Warm atmospheric glow in distance fog near the blast
+    vec3 fogColor = SKY_FOG_COLOR;
+    if (uLightIntensity > 0.001) {
+        float lightProx = 1.0 / (1.0 + 0.025 * dot(vWorldPos - uLightPos, vWorldPos - uLightPos));
+        fogColor += uLightColor * uLightIntensity * lightProx * 0.012;
+    }
+
+    color = mix(color, fogColor, clamp(fogFactor, 0.0, 1.0));
+    fragColor = vec4(color, 1.0);
+}
+`;
+
+// ============================================================================
+// 5. FULLSCREEN POST-PROCESSING (SHOCKWAVE REFRACTION, BLOOM, ACES, GAMMA)
+//    Procedural fullscreen triangle via gl_VertexID (no VBO needed)
+// ============================================================================
+
+const POST_VERT = `#version 300 es
+precision highp float;
+
+out vec2 vUv;
+
+void main() {
+    // Fullscreen triangle covering [-1, 1]^2 with UVs in [0, 1]^2
+    float x = (gl_VertexID == 1) ? 3.0 : -1.0;
+    float y = (gl_VertexID == 2) ? 3.0 : -1.0;
+    vUv = vec2(x, y) * 0.5 + 0.5;
+    gl_Position = vec4(x, y, 0.0, 1.0);
+}
+`;
+
+const POST_FRAG = `#version 300 es
+precision highp float;
+precision mediump sampler2D;
+
+in vec2 vUv;
+
+uniform sampler2D uSceneTex;
+uniform vec2 uTexelSize;
+uniform vec2 uShockCenter;
+uniform float uShockRadius;
+uniform float uShockStrength;
+uniform float uFlash;
+uniform float uQuality;
+
+out vec4 fragColor;
+
+// Soft-knee HDR bright-pass extraction for crisp cinematic halation without washing out dark soot
+vec3 brightPass(vec3 c) {
+    float luma = max(c.r, max(c.g, c.b));
+    float threshold = 0.95;
+    float knee = 0.48;
+    float soft = clamp(luma - threshold + knee, 0.0, 2.0 * knee);
+    soft = (soft * soft) / max(4.0 * knee, 1e-4);
+    float contrib = max(soft, luma - threshold) / max(luma, 1e-4);
+    return c * contrib;
+}
+
+// ACES Filmic Tone Mapping (Narkowicz fit)
+vec3 acesFilmic(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+void main() {
+    // Aspect ratio derived cleanly from texel size (texel = vec2(1/W, 1/H) -> y/x = W/H)
+    float aspect = uTexelSize.y / max(uTexelSize.x, 1e-6);
+
+    // --- 1. Radial Refractive Shockwave Distortion + Chromatic Aberration ---
+    vec2 sampleUv = vUv;
+    vec3 sceneColor;
+
+    if (uShockStrength > 0.0005 && uShockRadius > 0.001) {
+        vec2 delta = vUv - uShockCenter;
+        vec2 aspectDelta = vec2(delta.x * aspect, delta.y);
+        float dist = length(aspectDelta);
+
+        float ringWidth = mix(0.032, 0.072, clamp(uShockRadius, 0.0, 1.0));
+        float band = dist - uShockRadius;
+        float gaussian = exp(-(band * band) / max(2.0 * ringWidth * ringWidth, 1e-5));
+
+        // Derivative-like bipolar pressure wave: compresses ahead, rarefies behind
+        float waveDisp = -(band / max(ringWidth, 1e-4)) * gaussian * uShockStrength;
+        vec2 dir = aspectDelta / max(dist, 1e-4);
+        vec2 uvOffset = vec2(dir.x / aspect, dir.y) * waveDisp;
+
+        // Subtle prism dispersion along the high-pressure shock front
+        float caScale = 0.22;
+        vec2 uvR = clamp(vUv + uvOffset * (1.0 + caScale), vec2(0.001), vec2(0.999));
+        vec2 uvG = clamp(vUv + uvOffset, vec2(0.001), vec2(0.999));
+        vec2 uvB = clamp(vUv + uvOffset * (1.0 - caScale), vec2(0.001), vec2(0.999));
+
+        sceneColor = vec3(
+            texture(uSceneTex, uvR).r,
+            texture(uSceneTex, uvG).g,
+            texture(uSceneTex, uvB).b
+        );
+        sampleUv = uvG;
+    } else {
+        sceneColor = texture(uSceneTex, vUv).rgb;
+    }
+
+    // --- 2. Quality-Adaptive Bright-Pass Soft Bloom Halo ---
+    // Tablet/Balanced: fast 5-tap bloom (60% less memory bandwidth on mobile GPUs); High: 13-tap dual-ring
+    vec3 bloom;
+    if (uQuality < 0.75) {
+        bloom = brightPass(sceneColor) * 0.28;
+        vec2 off = uTexelSize * 4.5;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( off.x,  off.y), vec2(0.001), vec2(0.999))).rgb) * 0.18;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2(-off.x,  off.y), vec2(0.001), vec2(0.999))).rgb) * 0.18;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( off.x, -off.y), vec2(0.001), vec2(0.999))).rgb) * 0.18;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2(-off.x, -off.y), vec2(0.001), vec2(0.999))).rgb) * 0.18;
+    } else {
+        bloom = brightPass(sceneColor) * 0.16;
+
+        vec2 innerOff = uTexelSize * 3.2;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( innerOff.x,  innerOff.y), vec2(0.001), vec2(0.999))).rgb) * 0.11;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2(-innerOff.x,  innerOff.y), vec2(0.001), vec2(0.999))).rgb) * 0.11;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( innerOff.x, -innerOff.y), vec2(0.001), vec2(0.999))).rgb) * 0.11;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2(-innerOff.x, -innerOff.y), vec2(0.001), vec2(0.999))).rgb) * 0.11;
+
+        vec2 outerOff = uTexelSize * 9.5;
+        vec2 outerDiag = outerOff * 0.70710678;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( outerOff.x,  0.0), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2(-outerOff.x,  0.0), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( 0.0,  outerOff.y), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( 0.0, -outerOff.y), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( outerDiag.x,  outerDiag.y), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2(-outerDiag.x,  outerDiag.y), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2( outerDiag.x, -outerDiag.y), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+        bloom += brightPass(texture(uSceneTex, clamp(sampleUv + vec2(-outerDiag.x, -outerDiag.y), vec2(0.001), vec2(0.999))).rgb) * 0.05;
+    }
+
+    vec3 hdrColor = sceneColor + bloom * 0.55;
+
+    // --- 3. Initial Detonation Exposure Surge ---
+    float flash = clamp(uFlash, 0.0, 2.0);
+    hdrColor *= 1.0 + flash * 1.15;
+    hdrColor += vec3(1.0, 0.94, 0.84) * (flash * 0.22);
+
+    // --- 4. ACES Filmic Tone Mapping ---
+    vec3 color = acesFilmic(max(hdrColor, vec3(0.0)));
+
+    // --- 5. Subtle Cinematic Vignette ---
+    vec2 vigPos = (vUv - 0.5) * vec2(1.12, 1.0);
+    float vignette = 1.0 - smoothstep(0.42, 1.28, length(vigPos)) * 0.28;
+    color *= vignette;
+
+    // --- 6. sRGB Gamma Encoding ---
+    color = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+
+    fragColor = vec4(color, 1.0);
+}
+`;
+
+    return { VOLUMETRIC_VERT, VOLUMETRIC_FRAG, SHOCKWAVE_VERT, SHOCKWAVE_FRAG, FLASH_VERT, FLASH_FRAG, GROUND_VERT, GROUND_FRAG, POST_VERT, POST_FRAG };
+  })();
+
+  const __particles = (function () {
+// Physics, ballistic particles, faceted 3D debris, ground-dust shockwave,
+// lightweight 3D math, and procedural camera shake for a realistic WebGL2 explosion.
+// Zero external dependencies.
+
+// ============================================================================
+// 1. Lightweight 3D Math Utilities (Column-Major Float32Array for WebGL)
+// ============================================================================
+
+const Vec3 = {
+  create(x = 0, y = 0, z = 0) {
+    const v = new Float32Array(3);
+    v[0] = x;
+    v[1] = y;
+    v[2] = z;
+    return v;
+  },
+
+  add(out, a, b) {
+    out[0] = a[0] + b[0];
+    out[1] = a[1] + b[1];
+    out[2] = a[2] + b[2];
+    return out;
+  },
+
+  sub(out, a, b) {
+    out[0] = a[0] - b[0];
+    out[1] = a[1] - b[1];
+    out[2] = a[2] - b[2];
+    return out;
+  },
+
+  scale(out, a, s) {
+    out[0] = a[0] * s;
+    out[1] = a[1] * s;
+    out[2] = a[2] * s;
+    return out;
+  },
+
+  dot(a, b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  },
+
+  length(a) {
+    return Math.hypot(a[0], a[1], a[2]);
+  },
+
+  normalize(out, a) {
+    const len = Math.hypot(a[0], a[1], a[2]);
+    if (len > 1e-8) {
+      const inv = 1.0 / len;
+      out[0] = a[0] * inv;
+      out[1] = a[1] * inv;
+      out[2] = a[2] * inv;
+    } else {
+      out[0] = 0;
+      out[1] = 0;
+      out[2] = 0;
+    }
+    return out;
+  },
+
+  cross(out, a, b) {
+    const ax = a[0], ay = a[1], az = a[2];
+    const bx = b[0], by = b[1], bz = b[2];
+    out[0] = ay * bz - az * by;
+    out[1] = az * bx - ax * bz;
+    out[2] = ax * by - ay * bx;
+    return out;
+  }
+};
+
+// Reusable scratch buffers for matrix math to avoid per-frame allocations
+const _mulScratch = new Float32Array(16);
+const _augRows = [
+  new Float64Array(8),
+  new Float64Array(8),
+  new Float64Array(8),
+  new Float64Array(8)
+];
+
+const Mat4 = {
+  create() {
+    const m = new Float32Array(16);
+    m[0] = 1;
+    m[5] = 1;
+    m[10] = 1;
+    m[15] = 1;
+    return m;
+  },
+
+  identity(out) {
+    const target = out || new Float32Array(16);
+    target.fill(0);
+    target[0] = 1;
+    target[5] = 1;
+    target[10] = 1;
+    target[15] = 1;
+    return target;
+  },
+
+  // Supports both perspective(fovyRad, aspect, near, far) and perspective(out, fovyRad, aspect, near, far)
+  perspective(arg0, arg1, arg2, arg3, arg4) {
+    let out, fovyRad, aspect, near, far;
+    if (typeof arg0 === 'number') {
+      out = new Float32Array(16);
+      fovyRad = arg0;
+      aspect = arg1;
+      near = arg2;
+      far = arg3;
+    } else {
+      out = arg0;
+      fovyRad = arg1;
+      aspect = arg2;
+      near = arg3;
+      far = arg4;
+    }
+
+    const focal = 1.0 / Math.tan(fovyRad * 0.5);
+    const invDepth = 1.0 / (near - far);
+
+    out.fill(0);
+    out[0] = focal / aspect;
+    out[5] = focal;
+    out[10] = (far + near) * invDepth;
+    out[11] = -1.0;
+    out[14] = 2.0 * far * near * invDepth;
+    return out;
+  },
+
+  // Supports both lookAt(eye, center, up) and lookAt(out, eye, center, up)
+  lookAt(arg0, arg1, arg2, arg3) {
+    let out, eye, center, up;
+    if (arg3 === undefined) {
+      out = new Float32Array(16);
+      eye = arg0;
+      center = arg1;
+      up = arg2;
+    } else {
+      out = arg0;
+      eye = arg1;
+      center = arg2;
+      up = arg3;
+    }
+
+    let zx = eye[0] - center[0];
+    let zy = eye[1] - center[1];
+    let zz = eye[2] - center[2];
+    const zLen = Math.hypot(zx, zy, zz);
+    if (zLen < 1e-8) {
+      return Mat4.identity(out);
+    }
+    zx /= zLen;
+    zy /= zLen;
+    zz /= zLen;
+
+    let ux = up[0], uy = up[1], uz = up[2];
+    let xx = uy * zz - uz * zy;
+    let xy = uz * zx - ux * zz;
+    let xz = ux * zy - uy * zx;
+    let xLen = Math.hypot(xx, xy, xz);
+    if (xLen < 1e-8) {
+      // Fallback up vector when viewing parallel to up
+      ux = Math.abs(zy) < 0.9 ? 0 : 1;
+      uy = Math.abs(zy) < 0.9 ? 1 : 0;
+      uz = 0;
+      xx = uy * zz - uz * zy;
+      xy = uz * zx - ux * zz;
+      xz = ux * zy - uy * zx;
+      xLen = Math.hypot(xx, xy, xz) || 1;
+    }
+    xx /= xLen;
+    xy /= xLen;
+    xz /= xLen;
+
+    const yx = zy * xz - zz * xy;
+    const yy = zz * xx - zx * xz;
+    const yz = zx * xy - zy * xx;
+
+    out[0] = xx;
+    out[1] = yx;
+    out[2] = zx;
+    out[3] = 0;
+
+    out[4] = xy;
+    out[5] = yy;
+    out[6] = zy;
+    out[7] = 0;
+
+    out[8] = xz;
+    out[9] = yz;
+    out[10] = zz;
+    out[11] = 0;
+
+    out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+    out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+    out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+    out[15] = 1;
+    return out;
+  },
+
+  multiply(out, a, b) {
+    for (let col = 0; col < 4; col++) {
+      const colOff = col * 4;
+      const b0 = b[colOff];
+      const b1 = b[colOff + 1];
+      const b2 = b[colOff + 2];
+      const b3 = b[colOff + 3];
+      for (let row = 0; row < 4; row++) {
+        _mulScratch[colOff + row] =
+          a[row] * b0 +
+          a[4 + row] * b1 +
+          a[8 + row] * b2 +
+          a[12 + row] * b3;
+      }
+    }
+    out.set(_mulScratch);
+    return out;
+  },
+
+  // General 4x4 matrix inverse via Gauss-Jordan elimination with partial pivoting.
+  // Handles arbitrary invertible matrices (projection, view, affine TRS with non-uniform scale).
+  invert(out, src) {
+    const input = src === undefined ? out : src;
+    const target = src === undefined ? new Float32Array(16) : out;
+
+    for (let r = 0; r < 4; r++) {
+      const row = _augRows[r];
+      row[0] = input[r];
+      row[1] = input[4 + r];
+      row[2] = input[8 + r];
+      row[3] = input[12 + r];
+      row[4] = r === 0 ? 1 : 0;
+      row[5] = r === 1 ? 1 : 0;
+      row[6] = r === 2 ? 1 : 0;
+      row[7] = r === 3 ? 1 : 0;
+    }
+
+    for (let col = 0; col < 4; col++) {
+      let pivotIdx = col;
+      let maxAbs = Math.abs(_augRows[col][col]);
+      for (let r = col + 1; r < 4; r++) {
+        const val = Math.abs(_augRows[r][col]);
+        if (val > maxAbs) {
+          maxAbs = val;
+          pivotIdx = r;
+        }
+      }
+
+      if (maxAbs < 1e-12) {
+        return null;
+      }
+
+      if (pivotIdx !== col) {
+        const tmp = _augRows[col];
+        _augRows[col] = _augRows[pivotIdx];
+        _augRows[pivotIdx] = tmp;
+      }
+
+      const pivRow = _augRows[col];
+      const invPivot = 1.0 / pivRow[col];
+      for (let k = col; k < 8; k++) {
+        pivRow[k] *= invPivot;
+      }
+
+      for (let r = 0; r < 4; r++) {
+        if (r === col) continue;
+        const row = _augRows[r];
+        const factor = row[col];
+        if (factor === 0) continue;
+        for (let k = col; k < 8; k++) {
+          row[k] -= factor * pivRow[k];
+        }
+      }
+    }
+
+    for (let r = 0; r < 4; r++) {
+      const row = _augRows[r];
+      target[r] = row[4];
+      target[4 + r] = row[5];
+      target[8 + r] = row[6];
+      target[12 + r] = row[7];
+    }
+    return target;
+  },
+
+  fromTranslationScale(out, tx, ty, tz, sx, sy, sz) {
+    out.fill(0);
+    out[0] = sx;
+    out[5] = sy;
+    out[10] = sz;
+    out[12] = tx;
+    out[13] = ty;
+    out[14] = tz;
+    out[15] = 1;
+    return out;
+  },
+
+  // Composes a column-major TRS matrix.
+  // pos: [x, y, z]
+  // quat: [qx, qy, qz, qw] quaternion OR [rx, ry, rz] XYZ Euler angles (radians)
+  // scale: [sx, sy, sz] OR uniform scalar number
+  fromTRS(out, pos, quat, scale) {
+    let qx = 0, qy = 0, qz = 0, qw = 1;
+    if (quat) {
+      if (quat.length >= 4) {
+        const len = Math.hypot(quat[0], quat[1], quat[2], quat[3]);
+        if (len > 1e-8) {
+          qx = quat[0] / len;
+          qy = quat[1] / len;
+          qz = quat[2] / len;
+          qw = quat[3] / len;
+        }
+      } else if (quat.length === 3) {
+        const cx = Math.cos(quat[0] * 0.5), sxE = Math.sin(quat[0] * 0.5);
+        const cy = Math.cos(quat[1] * 0.5), syE = Math.sin(quat[1] * 0.5);
+        const cz = Math.cos(quat[2] * 0.5), szE = Math.sin(quat[2] * 0.5);
+        qx = sxE * cy * cz - cx * syE * szE;
+        qy = cx * syE * cz + sxE * cy * szE;
+        qz = cx * cy * szE - sxE * syE * cz;
+        qw = cx * cy * cz + sxE * syE * szE;
+      }
+    }
+
+    const sx = typeof scale === 'number' ? scale : (scale ? scale[0] : 1);
+    const sy = typeof scale === 'number' ? scale : (scale ? scale[1] : 1);
+    const sz = typeof scale === 'number' ? scale : (scale ? scale[2] : 1);
+
+    const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+    const xx = qx * x2, xy = qx * y2, xz = qx * z2;
+    const yy = qy * y2, yz = qy * z2, zz = qz * z2;
+    const wx = qw * x2, wy = qw * y2, wz = qw * z2;
+
+    out[0] = (1 - (yy + zz)) * sx;
+    out[1] = (xy + wz) * sx;
+    out[2] = (xz - wy) * sx;
+    out[3] = 0;
+
+    out[4] = (xy - wz) * sy;
+    out[5] = (1 - (xx + zz)) * sy;
+    out[6] = (yz + wx) * sy;
+    out[7] = 0;
+
+    out[8] = (xz + wy) * sz;
+    out[9] = (yz - wx) * sz;
+    out[10] = (1 - (xx + yy)) * sz;
+    out[11] = 0;
+
+    out[12] = pos ? pos[0] : 0;
+    out[13] = pos ? pos[1] : 0;
+    out[14] = pos ? pos[2] : 0;
+    out[15] = 1;
+    return out;
+  }
+};
+
+// ============================================================================
+// 2. Procedural Multi-Frequency Camera Shake
+// ============================================================================
+
+class CameraShake {
+  constructor() {
+    this.trauma = 0.0;
+    this.elapsed = 0.0;
+    this._phaseX = Math.random() * 62.83;
+    this._phaseY = Math.random() * 62.83;
+    this._phaseZ = Math.random() * 62.83;
+    this._phaseR = Math.random() * 62.83;
+    this._out = { offset: [0, 0, 0], roll: 0 };
+  }
+
+  addTrauma(amount) {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.trauma = Math.min(1.5, Math.max(0.0, this.trauma + amount));
+    // Nudge phases slightly so overlapping blasts have distinct directional kicks
+    this._phaseX += 1.73;
+    this._phaseY += 2.41;
+    this._phaseR += 1.19;
+  }
+
+  update(dt) {
+    if (!Number.isFinite(dt) || dt <= 0) {
+      return this._out;
+    }
+    const step = Math.min(dt, 0.05);
+    this.elapsed += step;
+
+    if (this.trauma <= 1e-4) {
+      this.trauma = 0.0;
+      this._out.offset[0] = 0;
+      this._out.offset[1] = 0;
+      this._out.offset[2] = 0;
+      this._out.roll = 0;
+      return this._out;
+    }
+
+    const t = this.elapsed;
+    const tr = this.trauma;
+    // Nonlinear response: sharp percussive punch at peak trauma, smooth seismic tail
+    const energy = tr * tr;
+    const joltWeight = Math.min(1.0, tr * tr * 0.9);
+
+    // Low-frequency ground rumble + mid rattle + high-frequency blast crack
+    const nx =
+      Math.sin(t * 7.3 + this._phaseX) * 0.42 +
+      Math.sin(t * 17.9 + this._phaseX * 1.7) * 0.33 +
+      Math.sin(t * 41.3 + this._phaseX * 2.9) * 0.25 * joltWeight;
+
+    const ny =
+      Math.cos(t * 6.4 + this._phaseY) * 0.44 +
+      Math.sin(t * 19.7 + this._phaseY * 1.3) * 0.32 +
+      Math.cos(t * 46.1 + this._phaseY * 2.3) * 0.24 * joltWeight;
+
+    const nz =
+      Math.sin(t * 5.8 + this._phaseZ) * 0.50 +
+      Math.cos(t * 15.1 + this._phaseZ * 1.9) * 0.30 +
+      Math.sin(t * 37.7 + this._phaseZ * 3.1) * 0.20 * joltWeight;
+
+    const nr =
+      Math.sin(t * 6.9 + this._phaseR) * 0.48 +
+      Math.cos(t * 21.4 + this._phaseR * 1.5) * 0.32 +
+      Math.sin(t * 39.2 + this._phaseR * 2.7) * 0.20 * joltWeight;
+
+    const maxPosAmp = 0.42;
+    const maxRollAmp = 0.068; // ~3.9 deg at trauma=1.0
+
+    this._out.offset[0] = nx * energy * maxPosAmp;
+    this._out.offset[1] = ny * energy * maxPosAmp;
+    this._out.offset[2] = nz * energy * (maxPosAmp * 0.65);
+    this._out.roll = nr * energy * maxRollAmp;
+
+    // Nonlinear decay: rapid bleed-off of initial jolt, lingering low-trauma rumble
+    const decayRate = 0.85 + 1.05 * Math.sqrt(tr);
+    this.trauma = Math.max(0.0, this.trauma - decayRate * step);
+
+    return this._out;
+  }
+}
+
+// ============================================================================
+// 3. Internal WebGL2 & Procedural Geometry Helpers
+// ============================================================================
+
+function compileShader(gl, type, source, label) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const info = gl.getShaderInfoLog(shader) || 'Unknown shader compile error';
+    gl.deleteShader(shader);
+    throw new Error(`[ExplosionParticles] ${label} compile failed:\n${info}`);
+  }
+  return shader;
+}
+
+function linkProgram(gl, vsSource, fsSource, label) {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSource, `${label} VS`);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSource, `${label} FS`);
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const info = gl.getProgramInfoLog(prog) || 'Unknown program link error';
+    gl.deleteProgram(prog);
+    throw new Error(`[ExplosionParticles] ${label} link failed:\n${info}`);
+  }
+  return prog;
+}
+
+// Unit centered billboard quad (6 vertices, 2 CCW triangles)
+function buildUnitQuad() {
+  return new Float32Array([
+    -0.5, -0.5,
+     0.5, -0.5,
+     0.5,  0.5,
+    -0.5, -0.5,
+     0.5,  0.5,
+    -0.5,  0.5
+  ]);
+}
+
+// Generates a jagged irregular faceted shrapnel/rock polyhedron with flat face normals.
+// Starts from a regular octahedron, subdivides once (32 faces), perturbs unique vertices
+// radially with angular harmonics, and expands into flat-shaded (pos3, norm3) vertices.
+function buildFacetedDebrisMesh() {
+  const baseVerts = [
+    [ 1,  0,  0],
+    [-1,  0,  0],
+    [ 0,  1,  0],
+    [ 0, -1,  0],
+    [ 0,  0,  1],
+    [ 0,  0, -1]
+  ];
+  const baseFaces = [
+    [0, 2, 4], [4, 2, 1], [1, 2, 5], [5, 2, 0],
+    [4, 3, 0], [1, 3, 4], [5, 3, 1], [0, 3, 5]
+  ];
+
+  const verts = baseVerts.map((v) => [v[0], v[1], v[2]]);
+  const midpointMap = new Map();
+
+  function getMidpoint(i0, i1) {
+    const key = i0 < i1 ? `${i0}_${i1}` : `${i1}_${i0}`;
+    if (midpointMap.has(key)) return midpointMap.get(key);
+    const a = verts[i0];
+    const b = verts[i1];
+    let mx = (a[0] + b[0]) * 0.5;
+    let my = (a[1] + b[1]) * 0.5;
+    let mz = (a[2] + b[2]) * 0.5;
+    const len = Math.hypot(mx, my, mz) || 1;
+    mx /= len;
+    my /= len;
+    mz /= len;
+    const idx = verts.length;
+    verts.push([mx, my, mz]);
+    midpointMap.set(key, idx);
+    return idx;
+  }
+
+  const subFaces = [];
+  for (let i = 0; i < baseFaces.length; i++) {
+    const [a, b, c] = baseFaces[i];
+    const ab = getMidpoint(a, b);
+    const bc = getMidpoint(b, c);
+    const ca = getMidpoint(c, a);
+    subFaces.push([a, ab, ca]);
+    subFaces.push([b, bc, ab]);
+    subFaces.push([c, ca, bc]);
+    subFaces.push([ab, bc, ca]);
+  }
+
+  // Deterministic jagged angular perturbation + slight slab anisotropy
+  for (let i = 0; i < verts.length; i++) {
+    const [vx, vy, vz] = verts[i];
+    const jag =
+      0.78 +
+      0.24 * Math.sin(vx * 4.3 + vy * 2.7 - vz * 1.9) +
+      0.16 * Math.cos(vy * 5.1 - vz * 3.7 + vx * 2.1) +
+      0.11 * Math.sin((vx + vz) * 6.4);
+    verts[i][0] = vx * jag * 1.16;
+    verts[i][1] = vy * jag * 0.74;
+    verts[i][2] = vz * jag * 0.96;
+  }
+
+  const vertexCount = subFaces.length * 3;
+  const interleaved = new Float32Array(vertexCount * 6);
+  let ptr = 0;
+
+  for (let f = 0; f < subFaces.length; f++) {
+    const p0 = verts[subFaces[f][0]];
+    const p1 = verts[subFaces[f][1]];
+    const p2 = verts[subFaces[f][2]];
+
+    const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+    const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+
+    const tri = [p0, p1, p2];
+    for (let k = 0; k < 3; k++) {
+      interleaved[ptr++] = tri[k][0];
+      interleaved[ptr++] = tri[k][1];
+      interleaved[ptr++] = tri[k][2];
+      interleaved[ptr++] = nx;
+      interleaved[ptr++] = ny;
+      interleaved[ptr++] = nz;
+    }
+  }
+
+  return { data: interleaved, vertexCount };
+}
+
+// ============================================================================
+// 4. WebGL2 (#version 300 es) Shaders for All 4 Realistic Particle Layers
+// ============================================================================
+
+// --- Layer A: Velocity-Stretched Incandescent Shrapnel Sparks ---
+const SPARK_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in vec3 aPos;
+layout(location = 2) in vec3 aVel;
+layout(location = 3) in vec4 aMeta; // x=ageNorm, y=heat, z=size, w=seed
+
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uAspect;
+
+out vec2 vUv;
+out float vAge;
+out float vHeat;
+out float vSeed;
+out float vStretch;
+
+void main() {
+  vec4 viewPos = uView * vec4(aPos, 1.0);
+  vec4 clipPos = uProj * viewPos;
+
+  // Discard sparks behind the near plane
+  if (clipPos.w <= 0.08) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vUv = vec2(0.0);
+    vAge = 1.0;
+    vHeat = 0.0;
+    vSeed = 0.0;
+    vStretch = 1.0;
+    return;
+  }
+
+  // Project world velocity into screen-space tangent using exact perspective derivative
+  vec3 viewVel = mat3(uView) * aVel;
+  vec4 clipVel = uProj * vec4(viewVel, 0.0);
+  float invW2 = 1.0 / max(clipPos.w * clipPos.w, 0.0004);
+  vec2 ndcVel = (clipVel.xy * clipPos.w - clipPos.xy * clipVel.w) * invW2;
+  vec2 screenVel = vec2(ndcVel.x * uAspect, ndcVel.y);
+  float screenSpeed = length(screenVel);
+
+  vec2 dir = screenSpeed > 0.0005 ? (screenVel / screenSpeed) : vec2(0.0, 1.0);
+  vec2 perp = vec2(-dir.y, dir.x);
+
+  // Slim, razor-crisp incandescent magnesium/shrapnel streak width + fast motion stretch
+  float baseRadius = clamp((aMeta.z * 0.72) / max(clipPos.w, 0.35), 0.0024, 0.026);
+  float streakAdd = clamp(screenSpeed * 0.044, 0.0, 0.28);
+  float halfWidth = baseRadius;
+  float halfLength = baseRadius + streakAdd * 0.5;
+
+  // Bias quad slightly backward along velocity so the hot fragment head leads the streak
+  vec2 quadOffset = perp * (aCorner.x * halfWidth * 2.0) +
+                    dir  * ((aCorner.y - 0.22 * clamp(streakAdd * 12.0, 0.0, 1.0)) * halfLength * 2.0);
+  vec2 ndcOffset = vec2(quadOffset.x / max(uAspect, 0.1), quadOffset.y);
+
+  gl_Position = vec4(clipPos.xy + ndcOffset * clipPos.w, clipPos.z, clipPos.w);
+  vUv = aCorner * 2.0;
+  vAge = aMeta.x;
+  vHeat = aMeta.y;
+  vSeed = aMeta.w;
+  vStretch = halfLength / max(halfWidth, 0.0001);
+}
+`;
+
+const SPARK_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+in float vAge;
+in float vHeat;
+in float vSeed;
+in float vStretch;
+
+out vec4 fragColor;
+
+vec3 blackbodyColor(float h) {
+  float t = clamp(h, 0.0, 1.40);
+  vec3 crimson = vec3(0.45, 0.025, 0.003);
+  vec3 fiery   = vec3(1.00, 0.26, 0.02);
+  vec3 gold    = vec3(1.00, 0.74, 0.22);
+  vec3 white   = vec3(1.00, 0.98, 0.92);
+
+  vec3 c = mix(crimson, fiery, smoothstep(0.06, 0.36, t));
+  c = mix(c, gold, smoothstep(0.36, 0.78, t));
+  c = mix(c, white, smoothstep(0.76, 1.18, t));
+  return c;
+}
+
+void main() {
+  // Capsule distance along elongated velocity axis
+  float segHalf = clamp(1.0 - (1.0 / max(vStretch, 1.0)), 0.0, 0.91);
+  float dy = max(abs(vUv.y) - segHalf, 0.0) / max(1.0 - segHalf, 0.09);
+  float dist2 = vUv.x * vUv.x + dy * dy;
+  if (dist2 > 1.0) discard;
+
+  // Taper tail luminance while keeping leading shrapnel tip white-hot
+  float headBias = smoothstep(-1.02, 0.72, vUv.y);
+  float core = exp(-dist2 * 6.8);
+  float halo = pow(1.0 - dist2, 2.6) * 0.38;
+  float shape = core * 1.25 + halo;
+
+  // Subtle crackle flicker only while cooling down
+  float twinkleWave = 0.5 + 0.5 * sin(vAge * 64.0 + vSeed * 91.7) * cos(vAge * 37.0 + vSeed * 47.3);
+  float lateMask = smoothstep(0.42, 0.90, vAge);
+  float sparkle = mix(1.0, 0.42 + 0.88 * twinkleWave, lateMask);
+
+  float lifeFade = (1.0 - smoothstep(0.62, 1.0, vAge)) * smoothstep(0.0, 0.018, vAge);
+  float localHeat = vHeat * mix(0.58, 1.20, headBias) + core * 0.30 * vHeat;
+  float heatFade = smoothstep(0.05, 0.22, localHeat);
+  vec3 col = blackbodyColor(localHeat) * (1.35 + 1.65 * vHeat);
+
+  float alpha = clamp(shape * lifeFade * heatFade * sparkle, 0.0, 1.0);
+  if (alpha < 0.005) discard;
+  fragColor = vec4(col, alpha);
+}
+`;
+
+// --- Layer B: Tumbling 3D Faceted Shrapnel / Debris Chunks ---
+const DEBRIS_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aLocalPos;
+layout(location = 1) in vec3 aLocalNormal;
+layout(location = 2) in vec3 aInstPos;
+layout(location = 3) in vec4 aInstQuat;
+layout(location = 4) in vec4 aInstParams; // x=scale, y=heat, z=alpha, w=seed
+
+uniform mat4 uView;
+uniform mat4 uProj;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec3 vLocalPos;
+out float vHeat;
+out float vSeed;
+
+vec3 rotateQuat(vec3 v, vec4 q) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+void main() {
+  // Realistic varied shrapnel aspect ratios: flat shards, jagged splinters, and rubble chunks
+  float s = aInstParams.w;
+  float shapeType = fract(s * 7.13);
+  vec3 aniso;
+  if (shapeType < 0.38) {
+    // Flat jagged metal/concrete shard
+    aniso = vec3(
+      1.05 + 0.65 * fract(s * 13.37),
+      0.22 + 0.22 * fract(s * 29.71),
+      0.85 + 0.60 * fract(s * 47.13)
+    );
+  } else if (shapeType < 0.68) {
+    // Elongated jagged splinter
+    aniso = vec3(
+      1.28 + 0.72 * fract(s * 17.91),
+      0.40 + 0.30 * fract(s * 31.17),
+      0.44 + 0.34 * fract(s * 53.29)
+    );
+  } else {
+    // Fractured angular rubble chunk
+    aniso = vec3(
+      0.78 + 0.48 * fract(s * 19.43),
+      0.66 + 0.44 * fract(s * 37.83),
+      0.76 + 0.52 * fract(s * 59.11)
+    );
+  }
+
+  vec3 scaledPos = aLocalPos * aniso * aInstParams.x;
+  vec3 scaledNorm = normalize(aLocalNormal / aniso);
+
+  vec3 worldPos = aInstPos + rotateQuat(scaledPos, aInstQuat);
+  vec3 worldNorm = normalize(rotateQuat(scaledNorm, aInstQuat));
+
+  vWorldPos = worldPos;
+  vWorldNormal = worldNorm;
+  vLocalPos = aLocalPos;
+  vHeat = aInstParams.y;
+  vSeed = aInstParams.w;
+
+  gl_Position = uProj * uView * vec4(worldPos, 1.0);
+}
+`;
+
+const DEBRIS_FS = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec3 vLocalPos;
+in float vHeat;
+in float vSeed;
+
+uniform vec3 uCamPos;
+uniform vec3 uLightPos;
+uniform vec3 uLightColor;
+uniform float uLightIntensity;
+
+out vec4 fragColor;
+
+void main() {
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(uCamPos - vWorldPos);
+
+  // Dark charred concrete & blasted steel facet variation
+  float grain = fract(sin(dot(floor(vLocalPos * 7.0), vec3(19.1, 37.7, 53.3)) + vSeed * 17.0) * 4321.13);
+  float metallic = smoothstep(0.32, 0.74, fract(vSeed * 11.73));
+  vec3 concreteCol = mix(vec3(0.055, 0.052, 0.050), vec3(0.135, 0.122, 0.110), grain);
+  vec3 steelCol    = mix(vec3(0.032, 0.034, 0.038), vec3(0.088, 0.090, 0.098), grain);
+  vec3 albedo = mix(concreteCol, steelCol, metallic);
+
+  // Cool sky hemisphere + dark scorched ground ambient
+  float hemi = N.y * 0.5 + 0.5;
+  vec3 ambient = mix(vec3(0.045, 0.042, 0.040), vec3(0.22, 0.28, 0.38), hemi);
+
+  // Crisp directional sky/sun key so tumbling charred fragments stay sharply faceted
+  vec3 sunDir = normalize(vec3(0.45, 0.82, 0.35));
+  float sunDiff = max(dot(N, sunDir), 0.0);
+  vec3 sunHalf = normalize(sunDir + V);
+  float sunSpecPow = mix(24.0, 56.0, metallic);
+  float sunSpec = pow(max(dot(N, sunHalf), 0.0), sunSpecPow);
+  vec3 lit = albedo * (ambient + vec3(0.30, 0.32, 0.36) * sunDiff) +
+             vec3(0.14, 0.16, 0.19) * sunSpec * mix(0.6, 1.5, metallic);
+
+  // Dynamic explosion fireball point light with sharp metallic/mineral specular glint
+  if (uLightIntensity > 0.001) {
+    vec3 toLight = uLightPos - vWorldPos;
+    float distSq = dot(toLight, toLight);
+    float dist = sqrt(max(distSq, 0.0001));
+    vec3 L = toLight / dist;
+    float atten = uLightIntensity / (1.0 + 0.105 * distSq);
+
+    float ndl = max(dot(N, L), 0.0);
+    vec3 H = normalize(L + V);
+    float specPow = mix(36.0, 76.0, metallic);
+    float spec = pow(max(dot(N, H), 0.0), specPow);
+    float fresnelGlint = pow(1.0 - max(dot(N, V), 0.0), 3.0) * ndl * mix(0.18, 0.52, metallic);
+
+    vec3 specTint = mix(vec3(0.65, 0.48, 0.34), vec3(1.15, 0.92, 0.72), metallic);
+    lit += (albedo * ndl * 1.45 + specTint * (spec * mix(0.75, 1.55, metallic) + fresnelGlint)) * uLightColor * atten;
+  }
+
+  // Brief molten-hot edge glow during initial 0.0 -> 0.45s ejection (cools rapidly to dark char)
+  if (vHeat > 0.008) {
+    float edgeFactor = smoothstep(0.66, 1.16, length(vLocalPos));
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.2);
+    float glowMask = clamp(edgeFactor * 0.70 + fresnel * 0.40, 0.0, 1.0);
+
+    vec3 hotCore = mix(vec3(0.95, 0.16, 0.01), vec3(1.0, 0.74, 0.24), vHeat);
+    lit += hotCore * vHeat * vHeat * (0.22 + 1.45 * glowMask);
+  }
+
+  fragColor = vec4(lit, 1.0);
+}
+`;
+
+// --- Layer C: Ground Mach-Stem Shockwave Dust Ring ---
+const DUST_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in vec3 aInstPos;
+layout(location = 2) in vec4 aInstStyle; // x=radius, y=rotRad, z=ageNorm, w=seed
+layout(location = 3) in vec4 aInstColor; // rgb=tint, a=opacity
+
+uniform mat4 uView;
+uniform mat4 uProj;
+
+out vec2 vUv;
+out vec2 vScreenUv;
+out vec3 vWorldPos;
+out vec3 vCamRight;
+out vec3 vCamUp;
+out vec3 vCamFwd;
+out float vAge;
+out float vSeed;
+out vec4 vColor;
+
+void main() {
+  vec3 camRight = vec3(uView[0][0], uView[1][0], uView[2][0]);
+  vec3 camUp    = vec3(uView[0][1], uView[1][1], uView[2][1]);
+  vec3 camFwd   = vec3(-uView[0][2], -uView[1][2], -uView[2][2]);
+
+  float c = cos(aInstStyle.y);
+  float s = sin(aInstStyle.y);
+  vec2 rotCorner = vec2(
+    aCorner.x * c - aCorner.y * s,
+    aCorner.x * s + aCorner.y * c
+  );
+
+  // Subtle horizontal stretch on ground dust puffs so the Mach-stem skirt hugs low & wide
+  float radius = aInstStyle.x;
+  vec3 worldPos = aInstPos + (camRight * (rotCorner.x * 1.18) + camUp * (rotCorner.y * 0.88)) * (radius * 2.0);
+
+  vUv = aCorner * 2.0;
+  vScreenUv = rotCorner * 2.0;
+  vWorldPos = worldPos;
+  vCamRight = camRight;
+  vCamUp = camUp;
+  vCamFwd = camFwd;
+  vAge = aInstStyle.z;
+  vSeed = aInstStyle.w;
+  vColor = aInstColor;
+
+  gl_Position = uProj * uView * vec4(worldPos, 1.0);
+}
+`;
+
+const DUST_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+in vec2 vScreenUv;
+in vec3 vWorldPos;
+in vec3 vCamRight;
+in vec3 vCamUp;
+in vec3 vCamFwd;
+in float vAge;
+in float vSeed;
+in vec4 vColor;
+
+uniform vec3 uLightPos;
+uniform vec3 uLightColor;
+uniform float uLightIntensity;
+
+out vec4 fragColor;
+
+// Fast trig-free 2D value hash & 3-octave FBM (tablet-friendly)
+float hash21(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.11369, 0.13787));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float cloudFbm(vec2 p) {
+  float sum = 0.0;
+  float amp = 0.56;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 3; i++) {
+    sum += amp * valueNoise(p);
+    p = rot * p * 2.06 + vec2(7.3, 11.7);
+    amp *= 0.48;
+  }
+  return sum;
+}
+
+void main() {
+  float r = length(vUv);
+  if (r > 1.0) discard;
+
+  // Per-puff seed offset + turbulent Mach-wave billowing drift
+  vec2 seedOff = vec2(vSeed * 31.7, vSeed * 57.3);
+  vec2 drift = vec2(vAge * 0.95, -vAge * 0.72);
+  vec2 p = vUv * 2.45 + seedOff + drift;
+
+  float n1 = cloudFbm(p);
+  float n2 = mix(n1, valueNoise(p * 1.75 + vec2(n1 * 0.95, -n1 * 0.75) + vec2(3.1, 5.4)), 0.46);
+
+  // Soft turbulent edge breakup so dust never reads as muddy circular discs
+  float radialSoft = 1.0 - smoothstep(0.08, 0.96, r);
+  float erosion = mix(0.26, 0.68, vAge);
+  float density = smoothstep(erosion, erosion + 0.44, radialSoft * 0.94 + (n2 - 0.36) * 0.78);
+  density *= (1.0 - smoothstep(0.76, 1.0, r));
+  if (density < 0.008) discard;
+
+  // Faux 3D volumetric cloud normal from world-aligned billboard sphere + FBM bump
+  vec2 bumpGrad = vec2(n1 - 0.5, n2 - 0.5) * 0.80;
+  vec2 nXY = vScreenUv * 0.76 + bumpGrad;
+  float nZ = sqrt(max(0.08, 1.0 - clamp(dot(nXY, nXY), 0.0, 0.92)));
+  vec3 worldN = normalize(vCamRight * nXY.x + vCamUp * nXY.y - vCamFwd * nZ);
+
+  // Cool sky top-light + grounded concrete bounce
+  float skyFactor = worldN.y * 0.5 + 0.5;
+  vec3 ambient = mix(vec3(0.14, 0.13, 0.12), vec3(0.46, 0.52, 0.62), skyFactor);
+
+  // Subtle internal billow self-shadowing
+  float crevice = mix(0.70, 1.12, n1);
+  vec3 col = vColor.rgb * ambient * crevice;
+
+  // Strong early warm orange rim-lighting & scattering from the blast core
+  if (uLightIntensity > 0.001) {
+    vec3 toLight = uLightPos - vWorldPos;
+    float distSq = dot(toLight, toLight);
+    float dist = sqrt(max(distSq, 0.0001));
+    vec3 L = toLight / dist;
+    float atten = uLightIntensity / (1.0 + 0.075 * distSq);
+
+    float wrapDiff = clamp((dot(worldN, L) + 0.55) / 1.55, 0.0, 1.0);
+    float thinRim = pow(1.0 - density, 1.45) * 0.72;
+    float warmFactor = (wrapDiff * 1.05 + thinRim) * atten;
+
+    col += (vColor.rgb * 0.78 + vec3(0.45, 0.20, 0.05)) * uLightColor * warmFactor;
+  }
+
+  // Crisp fade-in and clean smooth squared dissipation
+  float fadeIn = smoothstep(0.0, 0.06, vAge);
+  float fadeOut = 1.0 - smoothstep(0.36, 1.0, vAge);
+  fadeOut *= fadeOut;
+  float alpha = clamp(density * vColor.a * fadeIn * fadeOut, 0.0, 0.78);
+
+  fragColor = vec4(col, alpha);
+}
+`;
+
+// --- Layer D: Ballistic Smoke-Tailed Ejecta Streamers (Starburst Tendrils) ---
+const TRAIL_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aCorner;   // [-0.5, 0.5] quad
+layout(location = 1) in vec3 aHeadPos;  // leading hot fragment world position
+layout(location = 2) in vec3 aTailPos;  // trailing smoke wake world position
+layout(location = 3) in vec4 aMeta;     // x=ageNorm, y=heat, z=baseWidth, w=seed
+
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec3 uCamPos;
+
+out vec2 vUv;        // x=u (0=far tail .. 1=leading head), y=v (-1..1 across ribbon)
+out vec3 vWorldPos;
+out vec3 vSide;
+out float vAge;
+out float vHeat;
+out float vSeed;
+out float vLen;
+
+void main() {
+  vec3 seg = aHeadPos - aTailPos;
+  float segLen = length(seg);
+
+  if (segLen < 0.015) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vUv = vec2(0.0);
+    vWorldPos = aHeadPos;
+    vSide = vec3(1.0, 0.0, 0.0);
+    vAge = 1.0;
+    vHeat = 0.0;
+    vSeed = 0.0;
+    vLen = 0.0;
+    return;
+  }
+
+  vec3 segDir = seg / segLen;
+  float u = aCorner.y + 0.5;
+  float v = aCorner.x * 2.0;
+
+  float baseW = aMeta.z;
+  float age = aMeta.x;
+
+  // Extend slightly past headPos so the brief incandescent ember tip blooms without clipping
+  vec3 headExt = aHeadPos + segDir * (baseW * 0.45);
+  vec3 spinePos = mix(aTailPos, headExt, u);
+
+  // Camera-aligned ribbon width axis perpendicular to trajectory
+  vec3 viewVec = uCamPos - spinePos;
+  float viewLen = length(viewVec);
+  vec3 viewDir = viewLen > 0.001 ? (viewVec / viewLen) : vec3(0.0, 0.0, 1.0);
+  vec3 sideRaw = cross(segDir, viewDir);
+  float sideLen = length(sideRaw);
+  vec3 camRight = vec3(uView[0][0], uView[1][0], uView[2][0]);
+  vec3 side = sideLen > 0.015 ? (sideRaw / sideLen) : camRight;
+
+  // Tapered starburst smoke profile: tight behind fragment tip, billowing along mid-tail, tapering at tail end
+  float ageExpand = 1.0 + age * 1.15;
+  float tailTaper = mix(0.50, 1.0, smoothstep(0.0, 0.34, u));
+  float headTaper = mix(1.0, 0.34, smoothstep(0.74, 1.0, u));
+  float halfWidth = baseW * ageExpand * tailTaper * headTaper;
+
+  // Subtle fluid curl sway on trailing smoke as it ages
+  float curlSeed = aMeta.w * 37.3;
+  float sway = sin(u * 6.5 - age * 4.5 + curlSeed) * baseW * 0.28 * (1.0 - u) * (0.35 + age);
+  vec3 worldPos = spinePos + side * (v * halfWidth + sway);
+
+  vUv = vec2(u, v);
+  vWorldPos = worldPos;
+  vSide = side;
+  vAge = age;
+  vHeat = aMeta.y;
+  vSeed = aMeta.w;
+  vLen = segLen;
+
+  gl_Position = uProj * uView * vec4(worldPos, 1.0);
+}
+`;
+
+const TRAIL_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+in vec3 vWorldPos;
+in vec3 vSide;
+in float vAge;
+in float vHeat;
+in float vSeed;
+in float vLen;
+
+uniform vec3 uCamPos;
+uniform vec3 uLightPos;
+uniform vec3 uLightColor;
+uniform float uLightIntensity;
+
+out vec4 fragColor;
+
+float tHash21(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.11369, 0.13787));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float tNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = tHash21(i);
+  float b = tHash21(i + vec2(1.0, 0.0));
+  float c = tHash21(i + vec2(0.0, 1.0));
+  float d = tHash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float trailFbm(vec2 p) {
+  float sum = 0.0;
+  float amp = 0.56;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 3; i++) {
+    sum += amp * tNoise(p);
+    p = rot * p * 2.05 + vec2(5.7, 9.3);
+    amp *= 0.48;
+  }
+  return sum;
+}
+
+void main() {
+  float u = vUv.x; // 0 = far tail, 1 = leading head
+  float v = vUv.y; // -1..1 across ribbon
+
+  // Length-scaled turbulent wispy smoke texture scrolling gently along the wake
+  float lenScale = clamp(vLen * 1.12, 1.8, 7.2);
+  vec2 seedOff = vec2(vSeed * 43.1, vSeed * 71.7);
+  vec2 nCoord = vec2(u * lenScale - vAge * 1.35, v * 1.65) + seedOff;
+
+  float n1 = trailFbm(nCoord);
+  float n2 = tNoise(nCoord * 1.95 + vec2(n1 * 1.15, -n1 * 0.85) + vec2(2.7, 4.1));
+  float turb = n1 * 0.64 + n2 * 0.36;
+
+  // Laminar, tight wake right behind supersonic fragment -> wider turbulent curls toward tail
+  float vWarp = v + (n1 - 0.5) * mix(0.68, 0.14, u);
+  float crossMask = 1.0 - smoothstep(0.06, 0.96, abs(vWarp));
+
+  // Tapered smoke envelope (u ~ 0.0 -> 0.88)
+  float tailFade = smoothstep(0.0, 0.30, u);
+  float headCut = 1.0 - smoothstep(0.85, 0.96, u);
+  float smokeEnv = crossMask * tailFade * headCut;
+
+  // Progressive noise erosion dissolves tendrils cleanly by 1.1s..1.6s
+  float erosion = mix(0.16, 0.64, vAge);
+  float smokeDensity = smoothstep(erosion, erosion + 0.40, smokeEnv * 0.96 + (turb - 0.36) * 0.62);
+  smokeDensity *= crossMask * tailFade;
+
+  float lifeIn = smoothstep(0.0, 0.04, vAge);
+  float lifeOut = 1.0 - smoothstep(0.45, 1.0, vAge);
+  lifeOut *= lifeOut;
+  float smokeAlpha = clamp(smokeDensity * 0.72 * lifeIn * lifeOut, 0.0, 0.84);
+
+  // Brief incandescent orange-yellow glowing fragment tip during initial 0.0 -> 0.45s
+  float tipMask = 0.0;
+  vec3 tipCol = vec3(0.0);
+  if (vHeat > 0.015 && u > 0.72) {
+    float tipStretch = clamp(vLen * 1.85, 3.2, 8.5);
+    vec2 tipDelta = vec2((u - 0.91) * tipStretch, v * 2.15);
+    float tipDist2 = dot(tipDelta, tipDelta);
+    float tipCore = exp(-tipDist2 * 3.6);
+    float tipGlow = exp(-tipDist2 * 1.15) * 0.42;
+    float heatPresence = smoothstep(0.02, 0.22, vHeat);
+    tipMask = clamp((tipCore + tipGlow) * heatPresence, 0.0, 1.0);
+
+    vec3 cEmber = vec3(1.15, 0.22, 0.02);
+    vec3 cGold  = vec3(2.85, 1.35, 0.22);
+    vec3 cHot   = vec3(4.20, 3.10, 1.45);
+    tipCol = mix(cEmber, cGold, smoothstep(0.10, 0.55, vHeat));
+    tipCol = mix(tipCol, cHot, smoothstep(0.55, 1.15, vHeat));
+  }
+
+  float outAlpha = clamp(smokeAlpha + tipMask * 0.88, 0.0, 0.92);
+  if (outAlpha < 0.008) discard;
+
+  // Faux 3D cylindrical ribbon normal for realistic directional & blast lighting
+  vec3 viewDir = normalize(uCamPos - vWorldPos);
+  vec3 cylN = normalize(vSide * (v * 0.72 + (n1 - 0.5) * 0.38) + viewDir * 0.65 + vec3(0.0, 0.22, 0.0));
+
+  // Charcoal / ash-grey smoke albedo with darker crevices
+  vec3 smokeAlbedo = mix(vec3(0.11, 0.105, 0.10), vec3(0.28, 0.265, 0.25), n2);
+  float skyHemi = cylN.y * 0.5 + 0.5;
+  vec3 ambient = mix(vec3(0.13, 0.125, 0.12), vec3(0.45, 0.52, 0.62), skyHemi);
+  vec3 smokeCol = smokeAlbedo * ambient * mix(0.72, 1.12, n1);
+
+  // Warm blast core illumination + translucent edge rim lighting
+  if (uLightIntensity > 0.001) {
+    vec3 toLight = uLightPos - vWorldPos;
+    float distSq = dot(toLight, toLight);
+    float dist = sqrt(max(distSq, 0.0001));
+    vec3 L = toLight / dist;
+    float atten = uLightIntensity / (1.0 + 0.095 * distSq);
+
+    float wrapDiff = clamp((dot(cylN, L) + 0.55) / 1.55, 0.0, 1.0);
+    float thinRim = pow(1.0 - smokeDensity, 1.6) * 0.58;
+    smokeCol += (smokeAlbedo * 0.85 + vec3(0.32, 0.15, 0.04)) * uLightColor * (wrapDiff + thinRim) * atten;
+  }
+
+  // Brief local hot-fragment illumination on smoke immediately behind the tip while glowing
+  if (vHeat > 0.02) {
+    float nearTip = smoothstep(0.60, 0.90, u) * (1.0 - smoothstep(0.90, 0.98, u));
+    smokeCol += vec3(1.15, 0.36, 0.06) * nearTip * vHeat * 0.85;
+  }
+
+  float tipBlend = clamp((tipMask * 0.92) / max(outAlpha, 0.001), 0.0, 1.0);
+  vec3 finalCol = mix(smokeCol, tipCol, tipBlend) + tipCol * tipMask * 0.35;
+
+  fragColor = vec4(finalCol, outAlpha);
+}
+`;
+
+// ============================================================================
+// 5. ExplosionParticles Class
+// ============================================================================
+
+const SPARK_POOL = 500;
+const DEBRIS_POOL = 160;
+const DUST_POOL = 180;
+const TRAIL_POOL = 72;
+
+const SPARK_FLOATS = 10;  // pos3, vel3, ageNorm, heat, size, seed
+const DEBRIS_FLOATS = 11; // pos3, quat4, scale, heat, alpha, seed
+const DUST_FLOATS = 11;   // pos3, radius, rot, ageNorm, seed, r, g, b, opacity
+const TRAIL_FLOATS = 10;  // headPos3, tailPos3, ageNorm, heat, baseWidth, seed
+
+const GRAVITY = -20.0;
+
+function randRange(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+// Random unit vector with optional hemispherical/conical upward bias
+function sampleBurstDirection(airBurst, upwardBias = 0.45) {
+  const u = Math.random();
+  const v = Math.random();
+  const theta = u * Math.PI * 2.0;
+  let y;
+  if (airBurst) {
+    y = 2.0 * v - 1.0;
+  } else {
+    // Biased upward hemisphere (y in [0.04, 1.0])
+    y = 0.04 + Math.pow(v, 1.0 - upwardBias * 0.5) * 0.96;
+  }
+  const r = Math.sqrt(Math.max(0.0, 1.0 - y * y));
+  return [Math.cos(theta) * r, y, Math.sin(theta) * r];
+}
+
+class ExplosionParticles {
+  constructor(gl) {
+    this.gl = gl;
+    this._disposed = false;
+
+    // Compile shader programs
+    this._sparkProg = linkProgram(gl, SPARK_VS, SPARK_FS, 'Sparks');
+    this._debrisProg = linkProgram(gl, DEBRIS_VS, DEBRIS_FS, 'Debris');
+    this._dustProg = linkProgram(gl, DUST_VS, DUST_FS, 'Dust');
+    this._trailProg = linkProgram(gl, TRAIL_VS, TRAIL_FS, 'SmokeTrails');
+
+    // Cache uniform locations
+    this._sparkLocs = {
+      uView: gl.getUniformLocation(this._sparkProg, 'uView'),
+      uProj: gl.getUniformLocation(this._sparkProg, 'uProj'),
+      uAspect: gl.getUniformLocation(this._sparkProg, 'uAspect')
+    };
+
+    this._debrisLocs = {
+      uView: gl.getUniformLocation(this._debrisProg, 'uView'),
+      uProj: gl.getUniformLocation(this._debrisProg, 'uProj'),
+      uCamPos: gl.getUniformLocation(this._debrisProg, 'uCamPos'),
+      uLightPos: gl.getUniformLocation(this._debrisProg, 'uLightPos'),
+      uLightColor: gl.getUniformLocation(this._debrisProg, 'uLightColor'),
+      uLightIntensity: gl.getUniformLocation(this._debrisProg, 'uLightIntensity')
+    };
+
+    this._dustLocs = {
+      uView: gl.getUniformLocation(this._dustProg, 'uView'),
+      uProj: gl.getUniformLocation(this._dustProg, 'uProj'),
+      uLightPos: gl.getUniformLocation(this._dustProg, 'uLightPos'),
+      uLightColor: gl.getUniformLocation(this._dustProg, 'uLightColor'),
+      uLightIntensity: gl.getUniformLocation(this._dustProg, 'uLightIntensity')
+    };
+
+    this._trailLocs = {
+      uView: gl.getUniformLocation(this._trailProg, 'uView'),
+      uProj: gl.getUniformLocation(this._trailProg, 'uProj'),
+      uCamPos: gl.getUniformLocation(this._trailProg, 'uCamPos'),
+      uLightPos: gl.getUniformLocation(this._trailProg, 'uLightPos'),
+      uLightColor: gl.getUniformLocation(this._trailProg, 'uLightColor'),
+      uLightIntensity: gl.getUniformLocation(this._trailProg, 'uLightIntensity')
+    };
+
+    // Build shared quad geometry & faceted 3D debris geometry
+    const quadData = buildUnitQuad();
+    this._quadVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._quadVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, quadData, gl.STATIC_DRAW);
+
+    const debrisMesh = buildFacetedDebrisMesh();
+    this._debrisMeshVertCount = debrisMesh.vertexCount;
+    this._debrisMeshVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._debrisMeshVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, debrisMesh.data, gl.STATIC_DRAW);
+
+    // Instance GPU buffers + CPU staging arrays
+    this._sparkInstanceData = new Float32Array(SPARK_POOL * SPARK_FLOATS);
+    this._sparkInstanceVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._sparkInstanceVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this._sparkInstanceData.byteLength, gl.DYNAMIC_DRAW);
+
+    this._debrisInstanceData = new Float32Array(DEBRIS_POOL * DEBRIS_FLOATS);
+    this._debrisInstanceVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._debrisInstanceVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this._debrisInstanceData.byteLength, gl.DYNAMIC_DRAW);
+
+    this._dustInstanceData = new Float32Array(DUST_POOL * DUST_FLOATS);
+    this._dustInstanceVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._dustInstanceVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this._dustInstanceData.byteLength, gl.DYNAMIC_DRAW);
+
+    this._trailInstanceData = new Float32Array(TRAIL_POOL * TRAIL_FLOATS);
+    this._trailInstanceVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._trailInstanceVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this._trailInstanceData.byteLength, gl.DYNAMIC_DRAW);
+
+    // --- Setup Spark VAO ---
+    this._sparkVao = gl.createVertexArray();
+    gl.bindVertexArray(this._sparkVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._quadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.vertexAttribDivisor(0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._sparkInstanceVbo);
+    const sparkStride = SPARK_FLOATS * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, sparkStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, sparkStride, 12);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, sparkStride, 24);
+    gl.vertexAttribDivisor(3, 1);
+
+    // --- Setup Debris VAO ---
+    this._debrisVao = gl.createVertexArray();
+    gl.bindVertexArray(this._debrisVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._debrisMeshVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribDivisor(0, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    gl.vertexAttribDivisor(1, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._debrisInstanceVbo);
+    const debrisStride = DEBRIS_FLOATS * 4;
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, debrisStride, 0);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, debrisStride, 12);
+    gl.vertexAttribDivisor(3, 1);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 4, gl.FLOAT, false, debrisStride, 28);
+    gl.vertexAttribDivisor(4, 1);
+
+    // --- Setup Dust VAO ---
+    this._dustVao = gl.createVertexArray();
+    gl.bindVertexArray(this._dustVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._quadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.vertexAttribDivisor(0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._dustInstanceVbo);
+    const dustStride = DUST_FLOATS * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, dustStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, dustStride, 12);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, dustStride, 28);
+    gl.vertexAttribDivisor(3, 1);
+
+    // --- Setup Ballistic Smoke-Tailed Ejecta Streamer VAO ---
+    this._trailVao = gl.createVertexArray();
+    gl.bindVertexArray(this._trailVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._quadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.vertexAttribDivisor(0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._trailInstanceVbo);
+    const trailStride = TRAIL_FLOATS * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, trailStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, trailStride, 12);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, trailStride, 24);
+    gl.vertexAttribDivisor(3, 1);
+
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+    // Pre-allocate CPU particle pools (zero runtime GC churn)
+    this._sparks = new Array(SPARK_POOL);
+    for (let i = 0; i < SPARK_POOL; i++) {
+      this._sparks[i] = {
+        active: false,
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        age: 0, life: 1,
+        drag: 2.2, restitution: 0.45,
+        heat: 1.0, coolRate: 1.5,
+        size: 0.03, seed: 0,
+        flutter: 0
+      };
+    }
+
+    this._debris = new Array(DEBRIS_POOL);
+    for (let i = 0; i < DEBRIS_POOL; i++) {
+      this._debris[i] = {
+        active: false,
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        qx: 0, qy: 0, qz: 0, qw: 1,
+        wx: 0, wy: 0, wz: 0,
+        age: 0, life: 1,
+        drag: 0.35, restitution: 0.36,
+        baseScale: 0.1, heat: 1.0,
+        seed: 0
+      };
+    }
+
+    this._dust = new Array(DUST_POOL);
+    for (let i = 0; i < DUST_POOL; i++) {
+      this._dust[i] = {
+        active: false,
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        age: 0, life: 1,
+        drag: 2.6,
+        startRadius: 0.35, endRadius: 1.6,
+        rot: 0, rotVel: 0,
+        r: 0.46, g: 0.42, b: 0.37, opacity: 0.36,
+        seed: 0,
+        isGroundRing: false,
+        curlLift: 0,
+        floorY: 0.05,
+        maxY: 0.85
+      };
+    }
+
+    this._trails = new Array(TRAIL_POOL);
+    for (let i = 0; i < TRAIL_POOL; i++) {
+      this._trails[i] = {
+        active: false,
+        x: 0, y: 0, z: 0,
+        tailX: 0, tailY: 0, tailZ: 0,
+        vx: 0, vy: 0, vz: 0,
+        age: 0, life: 1.3,
+        drag: 1.2,
+        followRate: 1.8,
+        tailLift: 0.45,
+        baseWidth: 0.16,
+        heat: 1.1,
+        seed: 0,
+        floorY: 0.04
+      };
+    }
+
+    // Pre-allocated sort index lists for clean back-to-front alpha blending
+    this._dustSortIndices = new Int32Array(DUST_POOL);
+    this._dustSortDistSq = new Float32Array(DUST_POOL);
+    this._trailSortIndices = new Int32Array(TRAIL_POOL);
+    this._trailSortDistSq = new Float32Array(TRAIL_POOL);
+
+    this._activeSparks = 0;
+    this._activeDebris = 0;
+    this._activeDust = 0;
+    this._activeTrails = 0;
+  }
+
+  _allocSlot(pool) {
+    let oldestIdx = 0;
+    let maxAgeNorm = -1;
+    for (let i = 0; i < pool.length; i++) {
+      const p = pool[i];
+      if (!p.active) return p;
+      const norm = p.age / p.life;
+      if (norm > maxAgeNorm) {
+        maxAgeNorm = norm;
+        oldestIdx = i;
+      }
+    }
+    return pool[oldestIdx];
+  }
+
+  emit(origin, options = {}) {
+    if (this._disposed) return;
+
+    const ox = origin ? origin[0] : 0;
+    const oy = origin ? origin[1] : 0;
+    const oz = origin ? origin[2] : 0;
+
+    const scale = options.scale !== undefined ? options.scale : 1.0;
+    const intensity = options.intensity !== undefined ? options.intensity : 1.0;
+    const airBurst = Boolean(options.airBurst);
+    const densityScale = options.densityScale !== undefined
+      ? Math.max(0.35, Math.min(1.0, options.densityScale))
+      : 1.0;
+
+    const clampInt = Math.max(0.2, Math.min(2.0, intensity));
+
+    // ------------------------------------------------------------------
+    // Layer A: Velocity-Stretched Incandescent Shrapnel Sparks
+    // ------------------------------------------------------------------
+    const sparkCount = Math.min(SPARK_POOL, Math.round(360 * clampInt * densityScale));
+    for (let i = 0; i < sparkCount; i++) {
+      const p = this._allocSlot(this._sparks);
+      const isPrimarySpray = i < sparkCount * 0.76;
+      const dir = sampleBurstDirection(airBurst, isPrimarySpray ? 0.36 : 0.56);
+
+      const speed = (isPrimarySpray ? randRange(16.0, 38.0) : randRange(10.0, 20.0)) * scale;
+      const jitterR = randRange(0.05, 0.35) * scale;
+
+      p.active = true;
+      p.x = ox + dir[0] * jitterR;
+      p.y = Math.max(airBurst ? -1e6 : 0.05, oy + dir[1] * jitterR);
+      p.z = oz + dir[2] * jitterR;
+
+      p.vx = dir[0] * speed;
+      p.vy = dir[1] * speed + (airBurst ? 0.0 : randRange(0.8, 3.8) * scale);
+      p.vz = dir[2] * speed;
+
+      p.age = 0.0;
+      p.life = isPrimarySpray ? randRange(0.45, 1.15) : randRange(0.75, 1.68);
+      p.drag = isPrimarySpray ? randRange(2.10, 3.60) : randRange(1.60, 2.70);
+      p.restitution = randRange(0.34, 0.62);
+      p.heat = isPrimarySpray ? randRange(1.12, 1.42) : randRange(0.92, 1.25);
+      p.coolRate = isPrimarySpray ? randRange(1.45, 2.25) : randRange(1.20, 1.85);
+      p.size = (isPrimarySpray ? randRange(0.022, 0.044) : randRange(0.020, 0.040)) * scale;
+      p.seed = Math.random();
+      p.flutter = isPrimarySpray ? randRange(0.15, 0.75) : randRange(0.35, 1.15);
+    }
+
+    // ------------------------------------------------------------------
+    // Layer B: Tumbling 3D Faceted Shrapnel / Debris Chunks
+    // ------------------------------------------------------------------
+    const debrisCount = Math.min(DEBRIS_POOL, Math.round(120 * clampInt * densityScale));
+    for (let i = 0; i < debrisCount; i++) {
+      const p = this._allocSlot(this._debris);
+      const dir = sampleBurstDirection(airBurst, 0.52);
+      const isLargeChunk = i < debrisCount * 0.25;
+      const chunkScale = (isLargeChunk ? randRange(0.105, 0.195) : randRange(0.042, 0.105)) * scale;
+      const speed = (isLargeChunk ? randRange(8.0, 17.5) : randRange(13.0, 28.0)) * scale;
+      const spawnOff = randRange(0.08, 0.42) * scale;
+
+      p.active = true;
+      p.x = ox + dir[0] * spawnOff;
+      p.y = Math.max(airBurst ? -1e6 : chunkScale * 0.55, oy + dir[1] * spawnOff);
+      p.z = oz + dir[2] * spawnOff;
+
+      p.vx = dir[0] * speed;
+      p.vy = dir[1] * speed + (airBurst ? 0.0 : randRange(2.2, 6.4) * scale);
+      p.vz = dir[2] * speed;
+
+      // Random initial orientation quaternion
+      const u1 = Math.random(), u2 = Math.random() * Math.PI * 2, u3 = Math.random() * Math.PI * 2;
+      const s1 = Math.sqrt(1 - u1), s2 = Math.sqrt(u1);
+      p.qx = s1 * Math.sin(u2);
+      p.qy = s1 * Math.cos(u2);
+      p.qz = s2 * Math.sin(u3);
+      p.qw = s2 * Math.cos(u3);
+
+      const spinMax = isLargeChunk ? 15.0 : 26.0;
+      p.wx = randRange(-spinMax, spinMax);
+      p.wy = randRange(-spinMax, spinMax);
+      p.wz = randRange(-spinMax, spinMax);
+
+      p.age = 0.0;
+      p.life = randRange(1.35, 2.35);
+      p.drag = isLargeChunk ? randRange(0.20, 0.38) : randRange(0.30, 0.62);
+      p.restitution = randRange(0.26, 0.48);
+      p.baseScale = chunkScale;
+      p.heat = randRange(0.80, 1.05);
+      p.seed = Math.random();
+    }
+
+    // ------------------------------------------------------------------
+    // Layer C: Ground Mach-Stem Shockwave Dust Ring
+    // ------------------------------------------------------------------
+    if (!airBurst) {
+      const floorBase = Math.max(0.04, oy);
+
+      // Primary Mach-stem shockwave ring: tight, low, fast radial expansion hugging y = 0.08..0.85
+      const ringCount = Math.min(130, Math.round(115 * clampInt * densityScale));
+      for (let i = 0; i < ringCount; i++) {
+        const p = this._allocSlot(this._dust);
+        const angle = (i / ringCount) * Math.PI * 2.0 + randRange(-0.12, 0.12);
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const initRad = randRange(0.30, 0.85) * scale;
+        const speed = randRange(13.5, 24.5) * scale;
+
+        p.active = true;
+        p.x = ox + cosA * initRad;
+        p.y = Math.max(0.08, oy + randRange(0.08, 0.34) * scale);
+        p.z = oz + sinA * initRad;
+
+        p.vx = cosA * speed;
+        p.vy = randRange(0.04, 0.48) * scale;
+        p.vz = sinA * speed;
+
+        p.age = 0.0;
+        p.life = randRange(1.15, 2.05);
+        p.drag = randRange(2.20, 3.40);
+        p.startRadius = randRange(0.28, 0.52) * scale;
+        p.endRadius = randRange(1.20, 2.10) * scale;
+        p.rot = randRange(0, Math.PI * 2.0);
+        p.rotVel = randRange(-1.55, 1.55);
+
+        // Earthy warm concrete-dust coloration rgb(0.46, 0.42, 0.37)
+        const tone = randRange(0.90, 1.10);
+        p.r = 0.46 * tone;
+        p.g = 0.42 * tone;
+        p.b = 0.37 * tone;
+        p.opacity = randRange(0.26, 0.44);
+        p.seed = Math.random();
+        p.isGroundRing = true;
+        p.curlLift = randRange(0.55, 1.35) * scale;
+        p.floorY = floorBase;
+        p.maxY = Math.max(0.08, oy) + randRange(0.45, 0.85) * scale;
+      }
+
+      // Secondary low-hugging inner ground dust skirt trailing behind the Mach wall
+      const skirtCount = Math.min(45, Math.round(36 * clampInt * densityScale));
+      for (let i = 0; i < skirtCount; i++) {
+        const p = this._allocSlot(this._dust);
+        const angle = (i / skirtCount) * Math.PI * 2.0 + randRange(-0.22, 0.22);
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const initRad = randRange(0.22, 0.65) * scale;
+        const speed = randRange(6.0, 13.0) * scale;
+
+        p.active = true;
+        p.x = ox + cosA * initRad;
+        p.y = Math.max(0.08, oy + randRange(0.08, 0.26) * scale);
+        p.z = oz + sinA * initRad;
+
+        p.vx = cosA * speed;
+        p.vy = randRange(0.02, 0.32) * scale;
+        p.vz = sinA * speed;
+
+        p.age = 0.0;
+        p.life = randRange(1.00, 1.75);
+        p.drag = randRange(2.40, 3.60);
+        p.startRadius = randRange(0.26, 0.48) * scale;
+        p.endRadius = randRange(1.05, 1.85) * scale;
+        p.rot = randRange(0, Math.PI * 2.0);
+        p.rotVel = randRange(-1.30, 1.30);
+
+        const tone = randRange(0.86, 1.04);
+        p.r = 0.46 * tone;
+        p.g = 0.42 * tone;
+        p.b = 0.37 * tone;
+        p.opacity = randRange(0.20, 0.34);
+        p.seed = Math.random();
+        p.isGroundRing = true;
+        p.curlLift = randRange(0.40, 0.95) * scale;
+        p.floorY = floorBase;
+        p.maxY = Math.max(0.08, oy) + randRange(0.35, 0.72) * scale;
+      }
+    } else {
+      // Air-burst: crisp, fast-dissipating shockwave ash/condensation wisps
+      const airWispCount = Math.min(96, Math.round(78 * clampInt * densityScale));
+      for (let i = 0; i < airWispCount; i++) {
+        const p = this._allocSlot(this._dust);
+        const dir = sampleBurstDirection(true, 0.0);
+        const speed = randRange(8.5, 20.5) * scale;
+        const off = randRange(0.18, 0.72) * scale;
+
+        p.active = true;
+        p.x = ox + dir[0] * off;
+        p.y = oy + dir[1] * off;
+        p.z = oz + dir[2] * off;
+
+        p.vx = dir[0] * speed;
+        p.vy = dir[1] * speed;
+        p.vz = dir[2] * speed;
+
+        p.age = 0.0;
+        p.life = randRange(0.75, 1.55);
+        p.drag = randRange(2.30, 3.60);
+        p.startRadius = randRange(0.26, 0.52) * scale;
+        p.endRadius = randRange(1.15, 2.05) * scale;
+        p.rot = randRange(0, Math.PI * 2.0);
+        p.rotVel = randRange(-1.6, 1.6);
+
+        const tone = randRange(0.75, 1.05);
+        p.r = 0.38 * tone;
+        p.g = 0.36 * tone;
+        p.b = 0.34 * tone;
+        p.opacity = randRange(0.16, 0.30);
+        p.seed = Math.random();
+        p.isGroundRing = false;
+        p.curlLift = randRange(0.35, 0.95) * scale;
+        p.floorY = -1e6;
+        p.maxY = 1e6;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Layer D: Ballistic Smoke-Tailed Ejecta Streamers (Starburst Tendrils)
+    // ------------------------------------------------------------------
+    const trailCount = Math.min(TRAIL_POOL, Math.round(64 * clampInt * densityScale));
+    for (let i = 0; i < trailCount; i++) {
+      const p = this._allocSlot(this._trails);
+      const dir = sampleBurstDirection(airBurst, 0.42);
+      const speed = randRange(14.0, 34.0) * scale;
+      const off = randRange(0.18, 0.65) * scale;
+
+      const sx = ox + dir[0] * off;
+      const sy = Math.max(airBurst ? -1e6 : 0.14, oy + dir[1] * off);
+      const sz = oz + dir[2] * off;
+
+      p.active = true;
+      p.x = sx;
+      p.y = sy;
+      p.z = sz;
+      p.tailX = sx;
+      p.tailY = sy;
+      p.tailZ = sz;
+
+      p.vx = dir[0] * speed;
+      p.vy = dir[1] * speed + (airBurst ? 0.0 : randRange(1.4, 4.8) * scale);
+      p.vz = dir[2] * speed;
+
+      p.age = 0.0;
+      p.life = randRange(1.10, 1.60);
+      p.drag = randRange(0.90, 1.75);
+      p.followRate = randRange(1.35, 2.35);
+      p.tailLift = randRange(0.28, 0.75) * scale;
+      p.baseWidth = randRange(0.11, 0.23) * scale;
+      p.heat = randRange(1.00, 1.35);
+      p.seed = Math.random();
+      p.floorY = airBurst ? -1e6 : Math.max(0.04, oy);
+    }
+
+    this._recountActive();
+  }
+
+  _recountActive() {
+    let sc = 0, dc = 0, uc = 0, tc = 0;
+    for (let i = 0; i < SPARK_POOL; i++) if (this._sparks[i].active) sc++;
+    for (let i = 0; i < DEBRIS_POOL; i++) if (this._debris[i].active) dc++;
+    for (let i = 0; i < DUST_POOL; i++) if (this._dust[i].active) uc++;
+    for (let i = 0; i < TRAIL_POOL; i++) if (this._trails[i].active) tc++;
+    this._activeSparks = sc;
+    this._activeDebris = dc;
+    this._activeDust = uc;
+    this._activeTrails = tc;
+  }
+
+  update(dt) {
+    if (this._disposed || !Number.isFinite(dt) || dt <= 0) return;
+    const step = Math.min(dt, 0.05);
+
+    // ------------------------------------------------------------------
+    // Update Layer A: Velocity-Stretched Incandescent Sparks
+    // ------------------------------------------------------------------
+    let activeSparks = 0;
+    for (let i = 0; i < SPARK_POOL; i++) {
+      const p = this._sparks[i];
+      if (!p.active) continue;
+
+      p.age += step;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+      activeSparks++;
+
+      const dragFactor = Math.exp(-p.drag * step);
+      p.vx *= dragFactor;
+      p.vy *= dragFactor;
+      p.vz *= dragFactor;
+
+      // Mild aerodynamic micro-flutter
+      const phase = p.age * 11.0 + p.seed * 62.83;
+      p.vx += Math.sin(phase) * p.flutter * step;
+      p.vz += Math.cos(phase * 1.13) * p.flutter * step;
+
+      p.vy += GRAVITY * step;
+
+      p.x += p.vx * step;
+      p.y += p.vy * step;
+      p.z += p.vz * step;
+
+      // Crisp ground skip/bounce with micro-scatter & brief impact spark flash
+      if (p.y <= 0.02) {
+        p.y = 0.02;
+        if (p.vy < 0.0) {
+          const impactSpeed = -p.vy;
+          if (impactSpeed > 0.65) {
+            p.vy = impactSpeed * p.restitution;
+            const scatter = impactSpeed * 0.28;
+            p.vx = p.vx * 0.74 + (Math.random() - 0.5) * scatter;
+            p.vz = p.vz * 0.74 + (Math.random() - 0.5) * scatter;
+            // Brief kinetic friction spark flare on concrete ricochet
+            p.heat = Math.min(1.30, p.heat + Math.min(0.45, impactSpeed * 0.045));
+          } else {
+            p.vy = 0.0;
+            const groundFric = Math.exp(-9.0 * step);
+            p.vx *= groundFric;
+            p.vz *= groundFric;
+          }
+        }
+      }
+
+      // Natural cooling: white-gold -> fiery orange -> deep crimson -> dead
+      p.heat *= Math.exp(-p.coolRate * 1.45 * step);
+    }
+    this._activeSparks = activeSparks;
+
+    // ------------------------------------------------------------------
+    // Update Layer B: Tumbling 3D Faceted Shrapnel / Debris
+    // ------------------------------------------------------------------
+    let activeDebris = 0;
+    for (let i = 0; i < DEBRIS_POOL; i++) {
+      const p = this._debris[i];
+      if (!p.active) continue;
+
+      p.age += step;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+      activeDebris++;
+
+      const dragFactor = Math.exp(-p.drag * step);
+      p.vx *= dragFactor;
+      p.vy *= dragFactor;
+      p.vz *= dragFactor;
+      p.vy += GRAVITY * step;
+
+      p.x += p.vx * step;
+      p.y += p.vy * step;
+      p.z += p.vz * step;
+
+      // Integrate 3D angular velocity into orientation quaternion
+      const halfDt = 0.5 * step;
+      const dqX = ( p.wx * p.qw + p.wy * p.qz - p.wz * p.qy) * halfDt;
+      const dqY = ( p.wy * p.qw + p.wz * p.qx - p.wx * p.qz) * halfDt;
+      const dqZ = ( p.wz * p.qw + p.wx * p.qy - p.wy * p.qx) * halfDt;
+      const dqW = (-p.wx * p.qx - p.wy * p.qy - p.wz * p.qz) * halfDt;
+
+      p.qx += dqX;
+      p.qy += dqY;
+      p.qz += dqZ;
+      p.qw += dqW;
+      const qLen = Math.hypot(p.qx, p.qy, p.qz, p.qw) || 1.0;
+      p.qx /= qLen;
+      p.qy /= qLen;
+      p.qz /= qLen;
+      p.qw /= qLen;
+
+      // Crisp tumbling ground bounce with realistic spin impulse & friction
+      const floorH = p.baseScale * 0.42;
+      if (p.y <= floorH) {
+        p.y = floorH;
+        if (p.vy < 0.0) {
+          const impact = -p.vy;
+          if (impact > 0.65) {
+            p.vy = impact * p.restitution;
+            p.vx *= 0.66;
+            p.vz *= 0.66;
+            p.wx = p.wx * 0.60 + p.vz * 2.5 + (Math.random() - 0.5) * impact * 1.6;
+            p.wy = p.wy * 0.60 + (Math.random() - 0.5) * impact * 1.4;
+            p.wz = p.wz * 0.60 - p.vx * 2.5 + (Math.random() - 0.5) * impact * 1.6;
+          } else {
+            p.vy = 0.0;
+            const slideDamp = Math.exp(-8.5 * step);
+            p.vx *= slideDamp;
+            p.vz *= slideDamp;
+            p.wx *= slideDamp;
+            p.wy *= slideDamp;
+            p.wz *= slideDamp;
+          }
+        }
+      }
+
+      // Hot edges cool rapidly to dark charred concrete/metal within ~0.45s
+      p.heat *= Math.exp(-7.2 * step);
+    }
+    this._activeDebris = activeDebris;
+
+    // ------------------------------------------------------------------
+    // Update Layer C: Ground Mach-Stem Shockwave Dust Ring
+    // ------------------------------------------------------------------
+    let activeDust = 0;
+    for (let i = 0; i < DUST_POOL; i++) {
+      const p = this._dust[i];
+      if (!p.active) continue;
+
+      p.age += step;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+      activeDust++;
+
+      const dragFactor = Math.exp(-p.drag * step);
+      p.vx *= dragFactor;
+      p.vy *= dragFactor;
+      p.vz *= dragFactor;
+
+      if (p.isGroundRing) {
+        // Gentle vortex curl upward as radial air drag brakes the Mach wall, hugging y = 0.08..0.85
+        const horizSpeed = Math.hypot(p.vx, p.vz);
+        const slowFactor = 1.0 / (1.0 + horizSpeed * 0.42);
+        const heightHeadroom = Math.max(0.0, 1.0 - Math.max(0.0, p.y - p.floorY) / Math.max(0.25, p.maxY - p.floorY));
+        p.vy += p.curlLift * slowFactor * heightHeadroom * step;
+      } else {
+        p.vy += p.curlLift * 0.45 * step;
+      }
+
+      p.x += p.vx * step;
+      p.y += p.vy * step;
+      p.z += p.vz * step;
+
+      if (p.isGroundRing) {
+        if (p.y < p.floorY + 0.04) {
+          p.y = p.floorY + 0.04;
+          if (p.vy < 0.0) p.vy *= -0.10;
+        } else if (p.y > p.maxY) {
+          p.y = p.maxY + (p.y - p.maxY) * Math.exp(-5.0 * step);
+          p.vy *= Math.exp(-4.0 * step);
+        }
+      }
+
+      p.rot += p.rotVel * step;
+      p.rotVel *= Math.exp(-0.75 * step);
+    }
+    this._activeDust = activeDust;
+
+    // ------------------------------------------------------------------
+    // Update Layer D: Ballistic Smoke-Tailed Ejecta Streamers
+    // ------------------------------------------------------------------
+    let activeTrails = 0;
+    for (let i = 0; i < TRAIL_POOL; i++) {
+      const p = this._trails[i];
+      if (!p.active) continue;
+
+      p.age += step;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+      activeTrails++;
+
+      const dragFactor = Math.exp(-p.drag * step);
+      p.vx *= dragFactor;
+      p.vy *= dragFactor;
+      p.vz *= dragFactor;
+      p.vy += GRAVITY * step;
+
+      p.x += p.vx * step;
+      p.y += p.vy * step;
+      p.z += p.vz * step;
+
+      // Ground impact for low-angle ejecta fragments (skids & extinguishes rapidly)
+      if (p.y <= p.floorY + 0.03) {
+        p.y = p.floorY + 0.03;
+        if (p.vy < 0.0) {
+          p.vy = -p.vy * 0.16;
+          p.vx *= 0.48;
+          p.vz *= 0.48;
+          p.heat *= 0.45;
+        }
+      }
+
+      // Smoke wake trails smoothly behind the fragment with slight thermal buoyancy
+      const follow = 1.0 - Math.exp(-p.followRate * step);
+      p.tailX += (p.x - p.tailX) * follow;
+      p.tailY += (p.y - p.tailY) * follow + p.tailLift * step;
+      p.tailZ += (p.z - p.tailZ) * follow;
+      if (p.tailY < p.floorY + 0.06) {
+        p.tailY = p.floorY + 0.06;
+      }
+
+      // Brief glowing ember tip cools rapidly to dark soot within ~0.45s
+      p.heat *= Math.exp(-7.5 * step);
+    }
+    this._activeTrails = activeTrails;
+  }
+
+  render(viewMat, projMat, camPos, lightInfo) {
+    if (this._disposed) return;
+    if (
+      this._activeSparks === 0 &&
+      this._activeDebris === 0 &&
+      this._activeDust === 0 &&
+      this._activeTrails === 0
+    ) {
+      return;
+    }
+
+    const gl = this.gl;
+
+    // Resolve camera world position (extract from viewMat if not supplied)
+    let cx = 0, cy = 0, cz = 0;
+    if (camPos) {
+      cx = camPos[0];
+      cy = camPos[1];
+      cz = camPos[2];
+    } else if (viewMat) {
+      const tx = viewMat[12], ty = viewMat[13], tz = viewMat[14];
+      cx = -(viewMat[0] * tx + viewMat[1] * ty + viewMat[2] * tz);
+      cy = -(viewMat[4] * tx + viewMat[5] * ty + viewMat[6] * tz);
+      cz = -(viewMat[8] * tx + viewMat[9] * ty + viewMat[10] * tz);
+    }
+
+    // Resolve dynamic fireball light (gracefully handles null or zero intensity)
+    const lightIntensity = lightInfo && Number.isFinite(lightInfo.intensity) && lightInfo.intensity > 0
+      ? lightInfo.intensity
+      : 0.0;
+    const lx = lightInfo && lightInfo.pos ? lightInfo.pos[0] : 0.0;
+    const ly = lightInfo && lightInfo.pos ? lightInfo.pos[1] : 0.0;
+    const lz = lightInfo && lightInfo.pos ? lightInfo.pos[2] : 0.0;
+    const lr = lightInfo && lightInfo.color ? lightInfo.color[0] : 1.0;
+    const lg = lightInfo && lightInfo.color ? lightInfo.color[1] : 0.55;
+    const lb = lightInfo && lightInfo.color ? lightInfo.color[2] : 0.18;
+
+    // Extract viewport aspect ratio from projection matrix
+    const aspect = projMat && Math.abs(projMat[0]) > 1e-6
+      ? Math.abs(projMat[5] / projMat[0])
+      : 1.0;
+
+    // Save GL state to restore cleanly after rendering
+    const prevBlend = gl.isEnabled(gl.BLEND);
+    const prevDepthTest = gl.isEnabled(gl.DEPTH_TEST);
+    const prevCullFace = gl.isEnabled(gl.CULL_FACE);
+    const prevDepthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
+    const prevSrcRgb = gl.getParameter(gl.BLEND_SRC_RGB);
+    const prevDstRgb = gl.getParameter(gl.BLEND_DST_RGB);
+    const prevSrcAlpha = gl.getParameter(gl.BLEND_SRC_ALPHA);
+    const prevDstAlpha = gl.getParameter(gl.BLEND_DST_ALPHA);
+    const prevCullMode = gl.getParameter(gl.CULL_FACE_MODE);
+    const prevProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+    const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+
+    gl.enable(gl.DEPTH_TEST);
+
+    // ------------------------------------------------------------------
+    // Pass 1: Opaque Tumbling 3D Faceted Shrapnel Debris (writes depth)
+    // ------------------------------------------------------------------
+    if (this._activeDebris > 0) {
+      let count = 0;
+      const out = this._debrisInstanceData;
+      for (let i = 0; i < DEBRIS_POOL; i++) {
+        const p = this._debris[i];
+        if (!p.active) continue;
+        const ageNorm = p.age / p.life;
+        // Smooth shrink-out over final 20% of lifetime so opaque chunks vanish without popping
+        const shrink = ageNorm > 0.80 ? Math.max(0.0, 1.0 - (ageNorm - 0.80) * 5.0) : 1.0;
+        const curScale = p.baseScale * shrink;
+        if (curScale <= 1e-4) continue;
+
+        const base = count * DEBRIS_FLOATS;
+        out[base] = p.x;
+        out[base + 1] = p.y;
+        out[base + 2] = p.z;
+        out[base + 3] = p.qx;
+        out[base + 4] = p.qy;
+        out[base + 5] = p.qz;
+        out[base + 6] = p.qw;
+        out[base + 7] = curScale;
+        out[base + 8] = p.heat;
+        out[base + 9] = shrink;
+        out[base + 10] = p.seed;
+        count++;
+      }
+
+      if (count > 0) {
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.BACK);
+
+        gl.useProgram(this._debrisProg);
+        gl.uniformMatrix4fv(this._debrisLocs.uView, false, viewMat);
+        gl.uniformMatrix4fv(this._debrisLocs.uProj, false, projMat);
+        gl.uniform3f(this._debrisLocs.uCamPos, cx, cy, cz);
+        gl.uniform3f(this._debrisLocs.uLightPos, lx, ly, lz);
+        gl.uniform3f(this._debrisLocs.uLightColor, lr, lg, lb);
+        gl.uniform1f(this._debrisLocs.uLightIntensity, lightIntensity);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._debrisInstanceVbo);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, out.subarray(0, count * DEBRIS_FLOATS));
+
+        gl.bindVertexArray(this._debrisVao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this._debrisMeshVertCount, count);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Pass 2: Ground Mach-Stem Shockwave Dust Ring (alpha blend)
+    // ------------------------------------------------------------------
+    if (this._activeDust > 0) {
+      let count = 0;
+      for (let i = 0; i < DUST_POOL; i++) {
+        const p = this._dust[i];
+        if (!p.active) continue;
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const dz = p.z - cz;
+        this._dustSortIndices[count] = i;
+        this._dustSortDistSq[count] = dx * dx + dy * dy + dz * dz;
+        count++;
+      }
+
+      // Insertion sort back-to-front (fast & zero-allocation for <= 180 puffs)
+      for (let i = 1; i < count; i++) {
+        const keyIdx = this._dustSortIndices[i];
+        const keyDist = this._dustSortDistSq[i];
+        let j = i - 1;
+        while (j >= 0 && this._dustSortDistSq[j] < keyDist) {
+          this._dustSortIndices[j + 1] = this._dustSortIndices[j];
+          this._dustSortDistSq[j + 1] = this._dustSortDistSq[j];
+          j--;
+        }
+        this._dustSortIndices[j + 1] = keyIdx;
+        this._dustSortDistSq[j + 1] = keyDist;
+      }
+
+      const out = this._dustInstanceData;
+      for (let i = 0; i < count; i++) {
+        const p = this._dust[this._dustSortIndices[i]];
+        const ageNorm = Math.min(1.0, p.age / p.life);
+        // Fast initial billow expansion tapering smoothly
+        const grow = 1.0 - Math.pow(1.0 - ageNorm, 2.4);
+        const radius = p.startRadius + (p.endRadius - p.startRadius) * grow;
+
+        const base = i * DUST_FLOATS;
+        out[base] = p.x;
+        out[base + 1] = p.y;
+        out[base + 2] = p.z;
+        out[base + 3] = radius;
+        out[base + 4] = p.rot;
+        out[base + 5] = ageNorm;
+        out[base + 6] = p.seed;
+        out[base + 7] = p.r;
+        out[base + 8] = p.g;
+        out[base + 9] = p.b;
+        out[base + 10] = p.opacity;
+      }
+
+      if (count > 0) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+
+        gl.useProgram(this._dustProg);
+        gl.uniformMatrix4fv(this._dustLocs.uView, false, viewMat);
+        gl.uniformMatrix4fv(this._dustLocs.uProj, false, projMat);
+        gl.uniform3f(this._dustLocs.uLightPos, lx, ly, lz);
+        gl.uniform3f(this._dustLocs.uLightColor, lr, lg, lb);
+        gl.uniform1f(this._dustLocs.uLightIntensity, lightIntensity);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._dustInstanceVbo);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, out.subarray(0, count * DUST_FLOATS));
+
+        gl.bindVertexArray(this._dustVao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Pass 3: Ballistic Smoke-Tailed Ejecta Streamers (alpha blend)
+    // ------------------------------------------------------------------
+    if (this._activeTrails > 0) {
+      let count = 0;
+      for (let i = 0; i < TRAIL_POOL; i++) {
+        const p = this._trails[i];
+        if (!p.active) continue;
+        const mx = (p.x + p.tailX) * 0.5 - cx;
+        const my = (p.y + p.tailY) * 0.5 - cy;
+        const mz = (p.z + p.tailZ) * 0.5 - cz;
+        this._trailSortIndices[count] = i;
+        this._trailSortDistSq[count] = mx * mx + my * my + mz * mz;
+        count++;
+      }
+
+      // Back-to-front insertion sort for <= 72 streamers
+      for (let i = 1; i < count; i++) {
+        const keyIdx = this._trailSortIndices[i];
+        const keyDist = this._trailSortDistSq[i];
+        let j = i - 1;
+        while (j >= 0 && this._trailSortDistSq[j] < keyDist) {
+          this._trailSortIndices[j + 1] = this._trailSortIndices[j];
+          this._trailSortDistSq[j + 1] = this._trailSortDistSq[j];
+          j--;
+        }
+        this._trailSortIndices[j + 1] = keyIdx;
+        this._trailSortDistSq[j + 1] = keyDist;
+      }
+
+      const out = this._trailInstanceData;
+      for (let i = 0; i < count; i++) {
+        const p = this._trails[this._trailSortIndices[i]];
+        const base = i * TRAIL_FLOATS;
+        out[base] = p.x;
+        out[base + 1] = p.y;
+        out[base + 2] = p.z;
+        out[base + 3] = p.tailX;
+        out[base + 4] = p.tailY;
+        out[base + 5] = p.tailZ;
+        out[base + 6] = Math.min(1.0, p.age / p.life);
+        out[base + 7] = p.heat;
+        out[base + 8] = p.baseWidth;
+        out[base + 9] = p.seed;
+      }
+
+      if (count > 0) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+
+        gl.useProgram(this._trailProg);
+        gl.uniformMatrix4fv(this._trailLocs.uView, false, viewMat);
+        gl.uniformMatrix4fv(this._trailLocs.uProj, false, projMat);
+        gl.uniform3f(this._trailLocs.uCamPos, cx, cy, cz);
+        gl.uniform3f(this._trailLocs.uLightPos, lx, ly, lz);
+        gl.uniform3f(this._trailLocs.uLightColor, lr, lg, lb);
+        gl.uniform1f(this._trailLocs.uLightIntensity, lightIntensity);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._trailInstanceVbo);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, out.subarray(0, count * TRAIL_FLOATS));
+
+        gl.bindVertexArray(this._trailVao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Pass 4: Velocity-Stretched Incandescent Sparks (additive glow)
+    // ------------------------------------------------------------------
+    if (this._activeSparks > 0) {
+      let count = 0;
+      const out = this._sparkInstanceData;
+      for (let i = 0; i < SPARK_POOL; i++) {
+        const p = this._sparks[i];
+        if (!p.active) continue;
+        const base = count * SPARK_FLOATS;
+        out[base] = p.x;
+        out[base + 1] = p.y;
+        out[base + 2] = p.z;
+        out[base + 3] = p.vx;
+        out[base + 4] = p.vy;
+        out[base + 5] = p.vz;
+        out[base + 6] = Math.min(1.0, p.age / p.life);
+        out[base + 7] = p.heat;
+        out[base + 8] = p.size;
+        out[base + 9] = p.seed;
+        count++;
+      }
+
+      if (count > 0) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+
+        gl.useProgram(this._sparkProg);
+        gl.uniformMatrix4fv(this._sparkLocs.uView, false, viewMat);
+        gl.uniformMatrix4fv(this._sparkLocs.uProj, false, projMat);
+        gl.uniform1f(this._sparkLocs.uAspect, aspect);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._sparkInstanceVbo);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, out.subarray(0, count * SPARK_FLOATS));
+
+        gl.bindVertexArray(this._sparkVao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+      }
+    }
+
+    // Restore previous GL state cleanly
+    gl.bindVertexArray(prevVao);
+    gl.useProgram(prevProgram);
+    gl.depthMask(prevDepthMask);
+    gl.blendFuncSeparate(prevSrcRgb, prevDstRgb, prevSrcAlpha, prevDstAlpha);
+    gl.cullFace(prevCullMode);
+    if (prevBlend) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
+    if (prevDepthTest) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+    if (prevCullFace) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+  }
+
+  getActiveCount() {
+    return this._activeSparks + this._activeDebris + this._activeDust + this._activeTrails;
+  }
+
+  clear() {
+    for (let i = 0; i < SPARK_POOL; i++) this._sparks[i].active = false;
+    for (let i = 0; i < DEBRIS_POOL; i++) this._debris[i].active = false;
+    for (let i = 0; i < DUST_POOL; i++) this._dust[i].active = false;
+    for (let i = 0; i < TRAIL_POOL; i++) this._trails[i].active = false;
+    this._activeSparks = 0;
+    this._activeDebris = 0;
+    this._activeDust = 0;
+    this._activeTrails = 0;
+  }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    const gl = this.gl;
+
+    this.clear();
+
+    if (this._sparkVao) gl.deleteVertexArray(this._sparkVao);
+    if (this._debrisVao) gl.deleteVertexArray(this._debrisVao);
+    if (this._dustVao) gl.deleteVertexArray(this._dustVao);
+    if (this._trailVao) gl.deleteVertexArray(this._trailVao);
+
+    if (this._quadVbo) gl.deleteBuffer(this._quadVbo);
+    if (this._debrisMeshVbo) gl.deleteBuffer(this._debrisMeshVbo);
+    if (this._sparkInstanceVbo) gl.deleteBuffer(this._sparkInstanceVbo);
+    if (this._debrisInstanceVbo) gl.deleteBuffer(this._debrisInstanceVbo);
+    if (this._dustInstanceVbo) gl.deleteBuffer(this._dustInstanceVbo);
+    if (this._trailInstanceVbo) gl.deleteBuffer(this._trailInstanceVbo);
+
+    if (this._sparkProg) gl.deleteProgram(this._sparkProg);
+    if (this._debrisProg) gl.deleteProgram(this._debrisProg);
+    if (this._dustProg) gl.deleteProgram(this._dustProg);
+    if (this._trailProg) gl.deleteProgram(this._trailProg);
+
+    this._sparkVao = this._debrisVao = this._dustVao = this._trailVao = null;
+    this._quadVbo = this._debrisMeshVbo = null;
+    this._sparkInstanceVbo = this._debrisInstanceVbo = this._dustInstanceVbo = this._trailInstanceVbo = null;
+    this._sparkProg = this._debrisProg = this._dustProg = this._trailProg = null;
+  }
+}
+
+    return { Vec3, Mat4, CameraShake, ExplosionParticles };
+  })();
+
+  const __engine = (function () {
+    const { VOLUMETRIC_VERT, VOLUMETRIC_FRAG, SHOCKWAVE_VERT, SHOCKWAVE_FRAG, FLASH_VERT, FLASH_FRAG, GROUND_VERT, GROUND_FRAG, POST_VERT, POST_FRAG } = __shaders;
+    const { Vec3, Mat4, CameraShake, ExplosionParticles } = __particles;
+/**
+ * ExplosionSystem — Reusable, zero-dependency WebGL2 3D realistic explosion engine.
+ *
+ * Drop-in usage in any WebGL2 3D game:
+ *   import { ExplosionSystem } from './explosion-engine.js';
+ *
+ *   const explosions = new ExplosionSystem(gl);
+ *   explosions.trigger([0, 0, 0], { scale: 1.0, intensity: 1.0, airBurst: false });
+ *
+ *   // In your game loop:
+ *   explosions.update(dt);
+ *   const blastLight = explosions.getPrimaryLight(); // optional: feed into your world shaders
+ *   const shake = explosions.getCameraShake(dt);     // optional: offset your camera
+ *   // ... render your opaque 3D world ...
+ *   explosions.render(viewMat, projMat, camPos);
+ */
+
+// ============================================================================
+// WebGL2 Helpers & Procedural Geometry
+// ============================================================================
+
+function compileShader(gl, type, source, label) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const info = gl.getShaderInfoLog(shader);
+    gl.deleteShader(shader);
+    throw new Error(`[ExplosionSystem] Failed compiling ${label}: ${info}`);
+  }
+  return shader;
+}
+
+function createProgram(gl, vertSrc, fragSrc, label) {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc, `${label}.vert`);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc, `${label}.frag`);
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const info = gl.getProgramInfoLog(prog);
+    gl.deleteProgram(prog);
+    throw new Error(`[ExplosionSystem] Failed linking ${label}: ${info}`);
+  }
+  return prog;
+}
+
+function createNoise3DTexture(gl, size = 32) {
+  // Deterministic 32x32x32 seamless RGBA8 3D value-noise texture.
+  // Hardware trilinear filtering replaces 8-corner software hashes for a ~10x mobile GPU speedup.
+  const data = new Uint8Array(size * size * size * 4);
+  let state = 0x13579bdf;
+  const nextByte = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 24) & 0xff;
+  };
+  for (let i = 0; i < data.length; i++) {
+    data[i] = nextByte();
+  }
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.texImage3D(
+    gl.TEXTURE_3D,
+    0,
+    gl.RGBA8,
+    size,
+    size,
+    size,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    data
+  );
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.REPEAT);
+  gl.bindTexture(gl.TEXTURE_3D, null);
+  return tex;
+}
+
+function createUnitCubeMesh(gl) {
+  // 12 triangles (36 vertices), counter-clockwise outward winding, bounds [-1, 1]^3
+  const verts = new Float32Array([
+    // +Z front
+    -1, -1,  1,   1, -1,  1,   1,  1,  1,
+    -1, -1,  1,   1,  1,  1,  -1,  1,  1,
+    // -Z back
+     1, -1, -1,  -1, -1, -1,  -1,  1, -1,
+     1, -1, -1,  -1,  1, -1,   1,  1, -1,
+    // +X right
+     1, -1,  1,   1, -1, -1,   1,  1, -1,
+     1, -1,  1,   1,  1, -1,   1,  1,  1,
+    // -X left
+    -1, -1, -1,  -1, -1,  1,  -1,  1,  1,
+    -1, -1, -1,  -1,  1,  1,  -1,  1, -1,
+    // +Y top
+    -1,  1,  1,   1,  1,  1,   1,  1, -1,
+    -1,  1,  1,   1,  1, -1,  -1,  1, -1,
+    // -Y bottom
+    -1, -1, -1,   1, -1, -1,   1, -1,  1,
+    -1, -1, -1,   1, -1,  1,  -1, -1,  1,
+  ]);
+  const vao = gl.createVertexArray();
+  const vbo = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+  return { vao, vbo, count: 36 };
+}
+
+function createUnitSphereMesh(gl, stacks = 22, slices = 32) {
+  const positions = [];
+  const indices = [];
+  for (let i = 0; i <= stacks; i++) {
+    const v = i / stacks;
+    const phi = v * Math.PI;
+    const sinPhi = Math.sin(phi);
+    const cosPhi = Math.cos(phi);
+    for (let j = 0; j <= slices; j++) {
+      const u = j / slices;
+      const theta = u * Math.PI * 2;
+      const x = sinPhi * Math.cos(theta);
+      const y = cosPhi;
+      const z = sinPhi * Math.sin(theta);
+      // Position and normal are identical on unit sphere
+      positions.push(x, y, z, x, y, z);
+    }
+  }
+  const stride = slices + 1;
+  for (let i = 0; i < stacks; i++) {
+    for (let j = 0; j < slices; j++) {
+      const a = i * stride + j;
+      const b = a + stride;
+      indices.push(a, b, a + 1);
+      indices.push(b, b + 1, a + 1);
+    }
+  }
+  const vao = gl.createVertexArray();
+  const vbo = gl.createBuffer();
+  const ebo = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return { vao, vbo, ebo, count: indices.length };
+}
+
+function createBillboardQuadMesh(gl) {
+  const verts = new Float32Array([
+    -1, -1,   1, -1,   1,  1,
+    -1, -1,   1,  1,  -1,  1
+  ]);
+  const vao = gl.createVertexArray();
+  const vbo = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+  return { vao, vbo, count: 6 };
+}
+
+function createGroundMesh(gl, halfSize = 90) {
+  const s = halfSize;
+  const verts = new Float32Array([
+    -s, 0, -s,  -s, 0,  s,   s, 0,  s,
+    -s, 0, -s,   s, 0,  s,   s, 0, -s
+  ]);
+  const vao = gl.createVertexArray();
+  const vbo = gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+  return { vao, vbo, count: 6 };
+}
+
+// Project world position into screen UV [0, 1] for post-process shockwave center
+function projectToUV(worldPos, viewMat, projMat) {
+  const x = worldPos[0], y = worldPos[1], z = worldPos[2];
+  const vx = viewMat[0] * x + viewMat[4] * y + viewMat[8] * z + viewMat[12];
+  const vy = viewMat[1] * x + viewMat[5] * y + viewMat[9] * z + viewMat[13];
+  const vz = viewMat[2] * x + viewMat[6] * y + viewMat[10] * z + viewMat[14];
+  const vw = viewMat[3] * x + viewMat[7] * y + viewMat[11] * z + viewMat[15];
+
+  const cx = projMat[0] * vx + projMat[4] * vy + projMat[8] * vz + projMat[12] * vw;
+  const cy = projMat[1] * vx + projMat[5] * vy + projMat[9] * vz + projMat[13] * vw;
+  const cw = projMat[3] * vx + projMat[7] * vy + projMat[11] * vz + projMat[15] * vw;
+
+  if (cw <= 0.001) {
+    return [0.5, 0.5, false];
+  }
+  return [(cx / cw) * 0.5 + 0.5, (cy / cw) * 0.5 + 0.5, true];
+}
+
+// ============================================================================
+// Main Reusable ExplosionSystem Class
+// ============================================================================
+
+class ExplosionSystem {
+  constructor(gl, options = {}) {
+    this.gl = gl;
+    this.explosions = [];
+    this.particles = new ExplosionParticles(gl);
+    this.shake = new CameraShake();
+    this._quality = 0.5;
+    this.setQuality(options.quality ?? 'balanced');
+
+    // Persistent scorch decal from the most recent ground blast
+    this.scorch = {
+      pos: Vec3.create(0, 0, 0),
+      radius: 0.0,
+      alpha: 0.0,
+      emberGlow: 0.0
+    };
+
+    // Scratch matrices
+    this._modelMat = Mat4.create();
+    this._invModelMat = Mat4.create();
+
+    // Compile shader programs
+    this._volProg = createProgram(gl, VOLUMETRIC_VERT, VOLUMETRIC_FRAG, 'Volumetric');
+    this._shockProg = createProgram(gl, SHOCKWAVE_VERT, SHOCKWAVE_FRAG, 'Shockwave');
+    this._flashProg = createProgram(gl, FLASH_VERT, FLASH_FRAG, 'Flash');
+    this._groundProg = createProgram(gl, GROUND_VERT, GROUND_FRAG, 'Ground');
+    this._postProg = createProgram(gl, POST_VERT, POST_FRAG, 'Post');
+
+    // Cache uniform locations
+    this._volLoc = {
+      uModel: gl.getUniformLocation(this._volProg, 'uModel'),
+      uInvModel: gl.getUniformLocation(this._volProg, 'uInvModel'),
+      uView: gl.getUniformLocation(this._volProg, 'uView'),
+      uProj: gl.getUniformLocation(this._volProg, 'uProj'),
+      uCamPos: gl.getUniformLocation(this._volProg, 'uCamPos'),
+      uTime: gl.getUniformLocation(this._volProg, 'uTime'),
+      uDuration: gl.getUniformLocation(this._volProg, 'uDuration'),
+      uSeed: gl.getUniformLocation(this._volProg, 'uSeed'),
+      uScale: gl.getUniformLocation(this._volProg, 'uScale'),
+      uAirBurst: gl.getUniformLocation(this._volProg, 'uAirBurst'),
+      uQuality: gl.getUniformLocation(this._volProg, 'uQuality'),
+      uNoiseTex: gl.getUniformLocation(this._volProg, 'uNoiseTex')
+    };
+
+    this._shockLoc = {
+      uModel: gl.getUniformLocation(this._shockProg, 'uModel'),
+      uView: gl.getUniformLocation(this._shockProg, 'uView'),
+      uProj: gl.getUniformLocation(this._shockProg, 'uProj'),
+      uCamPos: gl.getUniformLocation(this._shockProg, 'uCamPos'),
+      uProgress: gl.getUniformLocation(this._shockProg, 'uProgress'),
+      uIntensity: gl.getUniformLocation(this._shockProg, 'uIntensity')
+    };
+
+    this._flashLoc = {
+      uView: gl.getUniformLocation(this._flashProg, 'uView'),
+      uProj: gl.getUniformLocation(this._flashProg, 'uProj'),
+      uCenter: gl.getUniformLocation(this._flashProg, 'uCenter'),
+      uSize: gl.getUniformLocation(this._flashProg, 'uSize'),
+      uIntensity: gl.getUniformLocation(this._flashProg, 'uIntensity'),
+      uColor: gl.getUniformLocation(this._flashProg, 'uColor')
+    };
+
+    this._groundLoc = {
+      uView: gl.getUniformLocation(this._groundProg, 'uView'),
+      uProj: gl.getUniformLocation(this._groundProg, 'uProj'),
+      uCamPos: gl.getUniformLocation(this._groundProg, 'uCamPos'),
+      uLightPos: gl.getUniformLocation(this._groundProg, 'uLightPos'),
+      uLightColor: gl.getUniformLocation(this._groundProg, 'uLightColor'),
+      uLightIntensity: gl.getUniformLocation(this._groundProg, 'uLightIntensity'),
+      uScorchPos: gl.getUniformLocation(this._groundProg, 'uScorchPos'),
+      uScorchRadius: gl.getUniformLocation(this._groundProg, 'uScorchRadius'),
+      uScorchAlpha: gl.getUniformLocation(this._groundProg, 'uScorchAlpha'),
+      uEmberGlow: gl.getUniformLocation(this._groundProg, 'uEmberGlow')
+    };
+
+    this._postLoc = {
+      uSceneTex: gl.getUniformLocation(this._postProg, 'uSceneTex'),
+      uTexelSize: gl.getUniformLocation(this._postProg, 'uTexelSize'),
+      uShockCenter: gl.getUniformLocation(this._postProg, 'uShockCenter'),
+      uShockRadius: gl.getUniformLocation(this._postProg, 'uShockRadius'),
+      uShockStrength: gl.getUniformLocation(this._postProg, 'uShockStrength'),
+      uFlash: gl.getUniformLocation(this._postProg, 'uFlash'),
+      uQuality: gl.getUniformLocation(this._postProg, 'uQuality')
+    };
+
+    // Geometry buffers & hardware 3D noise volume
+    this._noise3DTex = createNoise3DTexture(gl, 32);
+    this._cube = createUnitCubeMesh(gl);
+    this._sphere = createUnitSphereMesh(gl, 22, 32);
+    this._quad = createBillboardQuadMesh(gl);
+    this._ground = createGroundMesh(gl, 90);
+    this._emptyVao = gl.createVertexArray();
+
+    // HDR offscreen render target for bloom + shockwave refraction + ACES filmic pass
+    this._hdrExt = gl.getExtension('EXT_color_buffer_float');
+    this._fbo = null;
+    this._colorTex = null;
+    this._depthRbo = null;
+    this._fboWidth = 0;
+    this._fboHeight = 0;
+    this._isHDR = false;
+  }
+
+  /**
+   * Set visual quality preset ('tablet' | 'balanced' | 'high') or numeric 0..1.
+   */
+  setQuality(quality) {
+    if (typeof quality === 'string') {
+      const q = quality.toLowerCase();
+      if (q === 'tablet' || q === 'low' || q === 'fast') this._quality = 0.0;
+      else if (q === 'high' || q === 'ultra') this._quality = 1.0;
+      else this._quality = 0.5;
+    } else if (typeof quality === 'number' && Number.isFinite(quality)) {
+      this._quality = Math.max(0.0, Math.min(1.0, quality));
+    }
+  }
+
+  getQuality() {
+    return this._quality;
+  }
+
+  /**
+   * Spawn a realistic 3D explosion at `origin = [x, y, z]`.
+   * @param {number[]} origin World position [x, y, z]
+   * @param {object} [options]
+   * @param {number} [options.scale=1.0] Physical scale multiplier
+   * @param {number} [options.intensity=1.0] Light, spark, and shake multiplier
+   * @param {number} [options.duration=2.6] Short explosion lifespan in seconds
+   * @param {boolean} [options.airBurst=false] True for spherical mid-air burst, false for ground detonation
+   * @param {number[]} [options.cameraPos] Optional camera position for distance-attenuated camera shake
+   */
+  trigger(origin = [0, 0, 0], options = {}) {
+    const scale = options.scale ?? 1.0;
+    const intensity = options.intensity ?? 1.0;
+    const duration = options.duration ?? 2.6;
+    const airBurst = Boolean(options.airBurst);
+    const seed = options.seed ?? (Math.random() * 100.0 + 1.0);
+
+    const pos = Vec3.create(
+      origin[0] ?? 0,
+      airBurst ? (origin[1] ?? 3.2) : Math.max(0.0, origin[1] ?? 0.0),
+      origin[2] ?? 0
+    );
+
+    const blast = {
+      pos,
+      scale,
+      intensity,
+      duration,
+      airBurst,
+      seed,
+      age: 0.0,
+      shockDuration: Math.min(0.55, duration * 0.24)
+    };
+    this.explosions.push(blast);
+
+    // Emit ballistic sparks, tumbling 3D shrapnel debris, and Mach ground dust
+    const emitOrigin = [pos[0], airBurst ? pos[1] : pos[1] + 0.25 * scale, pos[2]];
+    const densityScale = options.densityScale ?? (0.58 + 0.42 * this._quality);
+    this.particles.emit(emitOrigin, { scale, intensity, airBurst, densityScale });
+
+    // Apply ground scorch crater + hot ember bed for ground blasts
+    if (!airBurst) {
+      this.scorch.pos[0] = pos[0];
+      this.scorch.pos[1] = 0.0;
+      this.scorch.pos[2] = pos[2];
+      this.scorch.radius = 2.65 * scale;
+      this.scorch.alpha = 0.94;
+      this.scorch.emberGlow = 1.0;
+    }
+
+    // Distance-attenuated camera concussion shake
+    let distFactor = 1.0;
+    if (options.cameraPos) {
+      const dx = options.cameraPos[0] - pos[0];
+      const dy = options.cameraPos[1] - pos[1];
+      const dz = options.cameraPos[2] - pos[2];
+      const dist = Math.hypot(dx, dy, dz);
+      distFactor = Math.min(1.3, 12.0 / Math.max(4.0, dist));
+    }
+    this.shake.addTrauma(0.68 * Math.sqrt(scale) * intensity * distFactor);
+
+    return blast;
+  }
+
+  /**
+   * Advance all active explosions, scorch ember cooling, and particle physics.
+   * @param {number} dt Delta time in seconds
+   */
+  update(dt) {
+    const clampedDt = Math.min(Math.max(dt, 0.0), 0.05);
+
+    for (let i = this.explosions.length - 1; i >= 0; i--) {
+      const e = this.explosions[i];
+      e.age += clampedDt;
+      if (e.age >= e.duration) {
+        this.explosions.splice(i, 1);
+      }
+    }
+
+    // Cool ground crater embers over ~4.5 seconds, fade scorch very slowly
+    if (this.scorch.emberGlow > 0.001) {
+      this.scorch.emberGlow *= Math.exp(-clampedDt * 0.72);
+    } else {
+      this.scorch.emberGlow = 0.0;
+    }
+    if (this.scorch.alpha > 0.001 && this.explosions.length === 0) {
+      this.scorch.alpha = Math.max(0.0, this.scorch.alpha - clampedDt * 0.015);
+    }
+
+    this.particles.update(clampedDt);
+  }
+
+  /**
+   * Returns damped camera concussion shake offset & roll for the current frame.
+   */
+  getCameraShake(dt) {
+    return this.shake.update(Math.min(Math.max(dt, 0.0), 0.05));
+  }
+
+  /**
+   * Computes the brightest dynamic point light produced by active explosions.
+   * Feed this into your game's environment/character shaders for realistic blast lighting!
+   */
+  getPrimaryLight() {
+    let best = null;
+    let bestIntensity = 0.0;
+
+    for (let i = 0; i < this.explosions.length; i++) {
+      const e = this.explosions[i];
+      const p = Math.min(1.0, e.age / e.duration);
+      // Violent white-hot flash followed by warm flickering orange fireball glow
+      const flash = Math.exp(-p * 20.0) * 2.2;
+      const fire = Math.exp(-p * 3.8) * (0.86 + 0.14 * Math.sin(e.age * 37.0 + e.seed * 7.0));
+      const intensity = (flash + fire) * 26.0 * e.intensity * (e.scale * e.scale);
+      if (intensity > bestIntensity) {
+        bestIntensity = intensity;
+        const riseY = e.airBurst ? (e.pos[1] + p * 0.6 * e.scale) : (e.pos[1] + (0.65 + 1.8 * Math.pow(p, 0.65)) * e.scale);
+        // Color shifts from blinding warm-white -> fiery gold-orange -> deep ember red
+        const cool = Math.min(1.0, p * 2.2);
+        const r = 1.0;
+        const g = 0.94 - 0.56 * cool;
+        const b = Math.max(0.04, 0.82 - 0.88 * cool);
+        best = {
+          pos: [e.pos[0], riseY, e.pos[2]],
+          color: [r, g, b],
+          intensity
+        };
+      }
+    }
+
+    return best || { pos: [0, 1, 0], color: [1.0, 0.5, 0.1], intensity: 0.0 };
+  }
+
+  /**
+   * Optional helper to draw the built-in weathered concrete test ground with blast scorch & GGX firelight.
+   */
+  renderGround(viewMat, projMat, camPos) {
+    const gl = this.gl;
+    const light = this.getPrimaryLight();
+
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.disable(gl.CULL_FACE);
+
+    gl.useProgram(this._groundProg);
+    gl.uniformMatrix4fv(this._groundLoc.uView, false, viewMat);
+    gl.uniformMatrix4fv(this._groundLoc.uProj, false, projMat);
+    gl.uniform3f(this._groundLoc.uCamPos, camPos[0], camPos[1], camPos[2]);
+    gl.uniform3f(this._groundLoc.uLightPos, light.pos[0], light.pos[1], light.pos[2]);
+    gl.uniform3f(this._groundLoc.uLightColor, light.color[0], light.color[1], light.color[2]);
+    gl.uniform1f(this._groundLoc.uLightIntensity, light.intensity);
+    gl.uniform3f(this._groundLoc.uScorchPos, this.scorch.pos[0], this.scorch.pos[1], this.scorch.pos[2]);
+    gl.uniform1f(this._groundLoc.uScorchRadius, this.scorch.radius);
+    gl.uniform1f(this._groundLoc.uScorchAlpha, this.scorch.alpha);
+    gl.uniform1f(this._groundLoc.uEmberGlow, this.scorch.emberGlow);
+
+    gl.bindVertexArray(this._ground.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, this._ground.count);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * Render all 3D explosion layers (volumetric fireball/smoke, debris, dust, shockwave, flash, sparks).
+   * Call this right after rendering your game's opaque world geometry.
+   */
+  render(viewMat, projMat, camPos) {
+    const gl = this.gl;
+    const light = this.getPrimaryLight();
+
+    // Sort active volumetric explosions back-to-front relative to camera
+    const sorted = this.explosions.length > 1
+      ? [...this.explosions].sort((a, b) => {
+          const da = (a.pos[0] - camPos[0]) ** 2 + (a.pos[1] - camPos[1]) ** 2 + (a.pos[2] - camPos[2]) ** 2;
+          const db = (b.pos[0] - camPos[0]) ** 2 + (b.pos[1] - camPos[1]) ** 2 + (b.pos[2] - camPos[2]) ** 2;
+          return db - da;
+        })
+      : this.explosions;
+
+    // ------------------------------------------------------------------------
+    // 1. Volumetric Raymarched Fireball & Rising Billowing Smoke Plumes
+    //    Premultiplied alpha, back-face culled (FRONT culled) so camera can enter volume
+    // ------------------------------------------------------------------------
+    if (sorted.length > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.FRONT);
+
+      gl.useProgram(this._volProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_3D, this._noise3DTex);
+      gl.uniform1i(this._volLoc.uNoiseTex, 0);
+      gl.uniform1f(this._volLoc.uQuality, this._quality);
+      gl.uniformMatrix4fv(this._volLoc.uView, false, viewMat);
+      gl.uniformMatrix4fv(this._volLoc.uProj, false, projMat);
+      gl.uniform3f(this._volLoc.uCamPos, camPos[0], camPos[1], camPos[2]);
+      gl.bindVertexArray(this._cube.vao);
+
+      for (let i = 0; i < sorted.length; i++) {
+        const e = sorted[i];
+        const halfExtent = e.scale * 3.85;
+        // Ground blast: cube bottom sits just above y = 0 to prevent z-fighting with ground plane
+        const centerY = e.airBurst ? e.pos[1] : (e.pos[1] + halfExtent + 0.02);
+
+        Mat4.fromTranslationScale(
+          this._modelMat,
+          e.pos[0], centerY, e.pos[2],
+          halfExtent, halfExtent, halfExtent
+        );
+        Mat4.invert(this._invModelMat, this._modelMat);
+
+        gl.uniformMatrix4fv(this._volLoc.uModel, false, this._modelMat);
+        gl.uniformMatrix4fv(this._volLoc.uInvModel, false, this._invModelMat);
+        gl.uniform1f(this._volLoc.uTime, e.age);
+        gl.uniform1f(this._volLoc.uDuration, e.duration);
+        gl.uniform1f(this._volLoc.uSeed, e.seed);
+        gl.uniform1f(this._volLoc.uScale, e.scale);
+        gl.uniform1f(this._volLoc.uAirBurst, e.airBurst ? 1.0 : 0.0);
+
+        gl.drawArrays(gl.TRIANGLES, 0, this._cube.count);
+      }
+
+      gl.cullFace(gl.BACK);
+      gl.disable(gl.CULL_FACE);
+      gl.bindVertexArray(null);
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Ballistic 3D Shrapnel Debris, Ground Mach Dust Ring, & Velocity-Stretched Sparks
+    // ------------------------------------------------------------------------
+    this.particles.render(viewMat, projMat, camPos, light);
+
+    // ------------------------------------------------------------------------
+    // 3. Supersonic Mach Condensation Dome / Pressure Shockwave
+    // ------------------------------------------------------------------------
+    if (sorted.length > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+
+      gl.useProgram(this._shockProg);
+      gl.uniformMatrix4fv(this._shockLoc.uView, false, viewMat);
+      gl.uniformMatrix4fv(this._shockLoc.uProj, false, projMat);
+      gl.uniform3f(this._shockLoc.uCamPos, camPos[0], camPos[1], camPos[2]);
+      gl.bindVertexArray(this._sphere.vao);
+
+      for (let i = 0; i < sorted.length; i++) {
+        const e = sorted[i];
+        const progress = e.age / e.shockDuration;
+        if (progress >= 1.0) continue;
+
+        // Sedov-Taylor rapid blast-wave radius expansion
+        const radius = e.scale * (0.45 + 6.4 * Math.pow(progress, 0.44));
+        const yCenter = e.airBurst ? e.pos[1] : e.pos[1] + 0.15 * e.scale;
+        const yRadius = e.airBurst ? radius : radius * 0.86;
+
+        Mat4.fromTranslationScale(
+          this._modelMat,
+          e.pos[0], yCenter, e.pos[2],
+          radius, yRadius, radius
+        );
+
+        gl.uniformMatrix4fv(this._shockLoc.uModel, false, this._modelMat);
+        gl.uniform1f(this._shockLoc.uProgress, progress);
+        gl.uniform1f(this._shockLoc.uIntensity, e.intensity);
+
+        gl.drawElements(gl.TRIANGLES, this._sphere.count, gl.UNSIGNED_SHORT, 0);
+      }
+
+      gl.bindVertexArray(null);
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. Initial Blinding Detonation Core Flash (0.0 -> 0.22s)
+    // ------------------------------------------------------------------------
+    if (sorted.length > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+
+      gl.useProgram(this._flashProg);
+      gl.uniformMatrix4fv(this._flashLoc.uView, false, viewMat);
+      gl.uniformMatrix4fv(this._flashLoc.uProj, false, projMat);
+      gl.bindVertexArray(this._quad.vao);
+
+      for (let i = 0; i < sorted.length; i++) {
+        const e = sorted[i];
+        if (e.age > 0.26) continue;
+
+        const tNorm = e.age / 0.26;
+        const flashPower = Math.exp(-tNorm * 6.5) * e.intensity;
+        const size = e.scale * (1.8 + 4.8 * Math.pow(tNorm, 0.35));
+        const flashY = e.airBurst ? e.pos[1] : e.pos[1] + 0.72 * e.scale;
+
+        gl.uniform3f(this._flashLoc.uCenter, e.pos[0], flashY, e.pos[2]);
+        gl.uniform1f(this._flashLoc.uSize, size);
+        gl.uniform1f(this._flashLoc.uIntensity, flashPower * 2.4);
+        gl.uniform3f(this._flashLoc.uColor, 1.0, 0.88 - 0.32 * tNorm, 0.68 - 0.50 * tNorm);
+
+        gl.drawArrays(gl.TRIANGLES, 0, this._quad.count);
+      }
+
+      gl.bindVertexArray(null);
+    }
+
+    // Cleanly restore default opaque state
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+
+  // ==========================================================================
+  // Optional HDR Post-Processing Pass (Bloom + Shockwave Distortion + ACES)
+  // ==========================================================================
+
+  _ensureRenderTarget(width, height) {
+    if (this._fbo && this._fboWidth === width && this._fboHeight === height) {
+      return;
+    }
+    const gl = this.gl;
+    if (this._fbo) gl.deleteFramebuffer(this._fbo);
+    if (this._colorTex) gl.deleteTexture(this._colorTex);
+    if (this._depthRbo) gl.deleteRenderbuffer(this._depthRbo);
+
+    this._fboWidth = width;
+    this._fboHeight = height;
+
+    const trySetup = (useHDR) => {
+      const fbo = gl.createFramebuffer();
+      const tex = gl.createTexture();
+      const rbo = gl.createRenderbuffer();
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (useHDR) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rbo);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rbo);
+
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (!ok) {
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(tex);
+        gl.deleteRenderbuffer(rbo);
+        return null;
+      }
+      return { fbo, tex, rbo, useHDR };
+    };
+
+    const res = (this._hdrExt ? trySetup(true) : null) || trySetup(false);
+    if (!res) {
+      throw new Error('[ExplosionSystem] Could not create post-processing framebuffer.');
+    }
+    this._fbo = res.fbo;
+    this._colorTex = res.tex;
+    this._depthRbo = res.rbo;
+    this._isHDR = res.useHDR;
+  }
+
+  /**
+   * Bind the HDR scene framebuffer before rendering your world + explosions.
+   */
+  beginHDRPass(width, height) {
+    const gl = this.gl;
+    this._ensureRenderTarget(width, height);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this._fbo);
+    gl.viewport(0, 0, width, height);
+  }
+
+  /**
+   * Resolve the HDR framebuffer to the screen with shockwave refraction, bloom, and ACES tone mapping.
+   */
+  endHDRPass(width, height, viewMat, projMat) {
+    const gl = this.gl;
+
+    // Pick strongest active shockwave and initial detonation flash for screen-space feedback
+    let shockCenter = [0.5, 0.5];
+    let shockRadius = 0.0;
+    let shockStrength = 0.0;
+    let flashAmount = 0.0;
+
+    for (let i = 0; i < this.explosions.length; i++) {
+      const e = this.explosions[i];
+      const sp = e.age / (e.shockDuration * 1.15);
+      if (sp > 0.0 && sp < 1.0) {
+        const [u, v, visible] = projectToUV(
+          [e.pos[0], e.airBurst ? e.pos[1] : e.pos[1] + 0.8 * e.scale, e.pos[2]],
+          viewMat,
+          projMat
+        );
+        if (visible) {
+          const str = (1.0 - sp) * (1.0 - sp) * 0.85 * e.intensity;
+          if (str > shockStrength) {
+            shockStrength = str;
+            shockCenter = [u, v];
+            shockRadius = 0.04 + sp * 0.92;
+          }
+        }
+      }
+      if (e.age < 0.16) {
+        const f = Math.exp(-e.age * 28.0) * 0.72 * e.intensity;
+        if (f > flashAmount) flashAmount = f;
+      }
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+
+    gl.useProgram(this._postProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this._colorTex);
+    gl.uniform1i(this._postLoc.uSceneTex, 0);
+    gl.uniform2f(this._postLoc.uTexelSize, 1.0 / Math.max(1, this._fboWidth), 1.0 / Math.max(1, this._fboHeight));
+    gl.uniform2f(this._postLoc.uShockCenter, shockCenter[0], shockCenter[1]);
+    gl.uniform1f(this._postLoc.uShockRadius, shockRadius);
+    gl.uniform1f(this._postLoc.uShockStrength, shockStrength);
+    gl.uniform1f(this._postLoc.uFlash, flashAmount);
+    gl.uniform1f(this._postLoc.uQuality, this._quality);
+
+    gl.bindVertexArray(this._emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
+  getStats() {
+    return {
+      activeExplosions: this.explosions.length,
+      activeParticles: this.particles.getActiveCount(),
+      isHDR: this._isHDR
+    };
+  }
+
+  clear() {
+    this.explosions.length = 0;
+    this.particles.clear();
+    this.scorch.alpha = 0.0;
+    this.scorch.emberGlow = 0.0;
+  }
+
+  dispose() {
+    const gl = this.gl;
+    this.particles.dispose();
+    [this._volProg, this._shockProg, this._flashProg, this._groundProg, this._postProg]
+      .forEach((p) => p && gl.deleteProgram(p));
+    [this._cube, this._sphere, this._quad, this._ground].forEach((m) => {
+      if (!m) return;
+      if (m.vao) gl.deleteVertexArray(m.vao);
+      if (m.vbo) gl.deleteBuffer(m.vbo);
+      if (m.ebo) gl.deleteBuffer(m.ebo);
+    });
+    if (this._emptyVao) gl.deleteVertexArray(this._emptyVao);
+    if (this._fbo) gl.deleteFramebuffer(this._fbo);
+    if (this._colorTex) gl.deleteTexture(this._colorTex);
+    if (this._noise3DTex) gl.deleteTexture(this._noise3DTex);
+    if (this._depthRbo) gl.deleteRenderbuffer(this._depthRbo);
+  }
+}
+
+    return { ExplosionSystem, Vec3, Mat4, CameraShake, ExplosionParticles };
+  })();
+
+  (function () {
+    const { ExplosionSystem, Vec3, Mat4 } = __engine;
+
+    // =========================================================================
+    // Cinema-Grade Procedural Web Audio Explosion Synthesizer (Zero Audio Files)
+    // Layers: supersonic crack, saturated sub-thump, stereo rolling blast roar,
+    //         sweeping fire-whoosh, and crackling debris/flame tail.
+    // =========================================================================
+    class ExplosionAudio {
+      constructor() {
+        this.ctx = null;
+        this.master = null;
+        this.satCurve = null;
+        this.enabled = true;
+      }
+
+      _ensureContext() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return null;
+          this.ctx = new AudioCtx();
+
+          // Soft tanh saturation curve for punchy analog/cinematic blast crunch
+          const n = 2048;
+          this.satCurve = new Float32Array(n);
+          for (let i = 0; i < n; i++) {
+            const x = (i * 2) / n - 1;
+            this.satCurve[i] = Math.tanh(x * 2.8);
+          }
+
+          // Master bus with DynamicsCompressor so hits punch hard without harsh clipping
+          const comp = this.ctx.createDynamicsCompressor();
+          comp.threshold.value = -10;
+          comp.knee.value = 14;
+          comp.ratio.value = 6;
+          comp.attack.value = 0.002;
+          comp.release.value = 0.22;
+
+          const outGain = this.ctx.createGain();
+          outGain.gain.value = 0.92;
+          comp.connect(outGain).connect(this.ctx.destination);
+          this.master = comp;
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        return this.ctx;
+      }
+
+      play(scale = 1.0) {
+        if (!this.enabled) return;
+        const ctx = this._ensureContext();
+        if (!ctx || !this.master) return;
+
+        const now = ctx.currentTime;
+        const s = Math.max(0.55, Math.min(2.0, scale));
+        const dur = Math.min(3.4, 1.8 + s * 0.85);
+        const sr = ctx.sampleRate;
+
+        // 1. SUPERSONIC DETONATION CRACK (0 -> 45ms sharp broadband shock impulse)
+        const crackLen = Math.floor(sr * 0.08);
+        const crackBuf = ctx.createBuffer(2, crackLen, sr);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = crackBuf.getChannelData(ch);
+          for (let i = 0; i < crackLen; i++) {
+            const t = i / sr;
+            const env = Math.exp(-t * 95.0) + 0.35 * Math.exp(-t * 32.0);
+            d[i] = (Math.random() * 2 - 1) * env;
+          }
+        }
+        const crackSrc = ctx.createBufferSource();
+        crackSrc.buffer = crackBuf;
+
+        const crackHp = ctx.createBiquadFilter();
+        crackHp.type = 'highpass';
+        crackHp.frequency.setValueAtTime(220, now);
+
+        const crackPeak = ctx.createBiquadFilter();
+        crackPeak.type = 'peaking';
+        crackPeak.frequency.setValueAtTime(1450 / Math.sqrt(s), now);
+        crackPeak.Q.value = 1.1;
+        crackPeak.gain.value = 7.0;
+
+        const crackDrive = ctx.createWaveShaper();
+        crackDrive.curve = this.satCurve;
+
+        const crackGain = ctx.createGain();
+        crackGain.gain.setValueAtTime(0.88, now);
+        crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+
+        crackSrc.connect(crackHp).connect(crackPeak).connect(crackDrive).connect(crackGain).connect(this.master);
+        crackSrc.start(now);
+
+        // 2. CHEST-THUMPING SUB-BASS PRESSURE HIT (fast 85ms drop, no sci-fi laser tail!)
+        const subOsc = ctx.createOscillator();
+        subOsc.type = 'triangle';
+        subOsc.frequency.setValueAtTime(76 / Math.pow(s, 0.3), now);
+        subOsc.frequency.exponentialRampToValueAtTime(26, now + 0.085);
+        subOsc.frequency.exponentialRampToValueAtTime(18, now + 0.32 * s);
+
+        const subLp = ctx.createBiquadFilter();
+        subLp.type = 'lowpass';
+        subLp.frequency.setValueAtTime(125, now);
+
+        const subDrive = ctx.createWaveShaper();
+        subDrive.curve = this.satCurve;
+
+        const subGain = ctx.createGain();
+        subGain.gain.setValueAtTime(0.001, now);
+        subGain.gain.linearRampToValueAtTime(0.95, now + 0.006);
+        subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42 * s);
+
+        subOsc.connect(subDrive).connect(subLp).connect(subGain).connect(this.master);
+        subOsc.start(now);
+        subOsc.stop(now + 0.48 * s);
+
+        // 3. STEREO ROLLING BLAST RUMBLE + TURBULENT FIRE ROAR (20ms -> dur)
+        const roarLen = Math.floor(sr * dur);
+        const roarBuf = ctx.createBuffer(2, roarLen, sr);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = roarBuf.getChannelData(ch);
+          // Voss-like pink/brown weighted turbulence + slow organic pressure flutter
+          let b0 = 0, b1 = 0, b2 = 0, brown = 0;
+          const phase1 = Math.random() * 6.28;
+          const phase2 = Math.random() * 6.28;
+          for (let i = 0; i < roarLen; i++) {
+            const w = Math.random() * 2 - 1;
+            b0 = 0.997 * b0 + w * 0.029;
+            b1 = 0.985 * b1 + w * 0.032;
+            b2 = 0.950 * b2 + w * 0.048;
+            brown = (brown + 0.045 * w) / 1.045;
+            const t = i / sr;
+
+            // Organic turbulent modulation so the explosion rolls and billows
+            const flutter = 0.72 + 0.18 * Math.sin(t * 11.5 + phase1) + 0.10 * Math.sin(t * 23.0 + phase2);
+            const attack = Math.min(1.0, t / 0.014);
+            const decay = Math.exp(-t * (1.45 / Math.sqrt(s)));
+            const body = (b0 + b1 + b2) * 2.4 + brown * 5.2;
+            d[i] = Math.tanh(body * flutter * attack * decay * 1.45);
+          }
+        }
+
+        // 3A. Heavy Low-End Shockwave Rumble Path
+        const rumbleSrc = ctx.createBufferSource();
+        rumbleSrc.buffer = roarBuf;
+
+        const rumbleLp = ctx.createBiquadFilter();
+        rumbleLp.type = 'lowpass';
+        rumbleLp.Q.value = 0.85;
+        rumbleLp.frequency.setValueAtTime(620 / Math.pow(s, 0.25), now);
+        rumbleLp.frequency.exponentialRampToValueAtTime(160, now + 0.45 * s);
+        rumbleLp.frequency.exponentialRampToValueAtTime(55, now + dur * 0.92);
+
+        const rumbleGain = ctx.createGain();
+        rumbleGain.gain.setValueAtTime(0.95, now);
+        rumbleGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+        rumbleSrc.connect(rumbleLp).connect(rumbleGain).connect(this.master);
+        rumbleSrc.start(now);
+
+        // 3B. Roaring Expanding Fireball WHOOSH Path (sweeping mid bandpass)
+        const fireSrc = ctx.createBufferSource();
+        fireSrc.buffer = roarBuf;
+
+        const fireBp = ctx.createBiquadFilter();
+        fireBp.type = 'bandpass';
+        fireBp.Q.value = 1.35;
+        fireBp.frequency.setValueAtTime(880, now + 0.015);
+        fireBp.frequency.exponentialRampToValueAtTime(340, now + 0.35 * s);
+        fireBp.frequency.exponentialRampToValueAtTime(135, now + dur * 0.85);
+
+        const fireGain = ctx.createGain();
+        fireGain.gain.setValueAtTime(0.001, now);
+        fireGain.gain.linearRampToValueAtTime(0.58, now + 0.045);
+        fireGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.92);
+
+        fireSrc.connect(fireBp).connect(fireGain).connect(this.master);
+        fireSrc.start(now);
+
+        // 4. HOT FIRE CRACKLE & SCATTERED DEBRIS TAIL (100ms -> 2.4s)
+        const crackleDur = Math.min(2.6, dur * 0.9);
+        const crackleLen = Math.floor(sr * crackleDur);
+        const crackleBuf = ctx.createBuffer(2, crackleLen, sr);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = crackleBuf.getChannelData(ch);
+          let pop = 0;
+          for (let i = 0; i < crackleLen; i++) {
+            const t = i / sr;
+            const prob = 0.0022 * Math.exp(-t * 0.85);
+            if (Math.random() < prob) {
+              pop = (Math.random() * 2 - 1) * (0.45 + 0.55 * Math.random());
+            }
+            pop *= 0.82;
+            const env = Math.min(1.0, t / 0.14) * Math.exp(-t * 1.15);
+            d[i] = pop * env;
+          }
+        }
+        const crackleSrc = ctx.createBufferSource();
+        crackleSrc.buffer = crackleBuf;
+
+        const crackleBp = ctx.createBiquadFilter();
+        crackleBp.type = 'bandpass';
+        crackleBp.frequency.value = 2400;
+        crackleBp.Q.value = 0.9;
+
+        const crackleGain = ctx.createGain();
+        crackleGain.gain.setValueAtTime(0.42, now);
+        crackleGain.gain.exponentialRampToValueAtTime(0.001, now + crackleDur);
+
+        crackleSrc.connect(crackleBp).connect(crackleGain).connect(this.master);
+        crackleSrc.start(now + 0.05);
+      }
+    }
+
+    // =========================================================================
+    // Initialize WebGL2 Canvas & ExplosionSystem
+    // =========================================================================
+    const canvas = document.getElementById('glCanvas');
+    const errorBanner = document.getElementById('errorBanner');
+    const gl = canvas.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      powerPreference: 'high-performance'
+    });
+
+    if (!gl) {
+      errorBanner.style.display = 'flex';
+      errorBanner.textContent = 'WebGL2 is required to view the 3D explosion effect.';
+      throw new Error('WebGL2 unavailable');
+    }
+
+    const isTouchDevice = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);
+
+    const QUALITY_MODES = [
+      { id: 'tablet', label: 'Quality: Tablet', engineQ: 'tablet', maxDpr: 1.0, maxPixels: 680000, adaptive: true },
+      { id: 'balanced', label: 'Quality: Balanced', engineQ: 'balanced', maxDpr: 1.25, maxPixels: 1150000, adaptive: true },
+      { id: 'high', label: 'Quality: High', engineQ: 'high', maxDpr: 1.6, maxPixels: 2200000, adaptive: false }
+    ];
+    let qualityIdx = isTouchDevice ? 0 : 1;
+
+    let explosions;
+    try {
+      explosions = new ExplosionSystem(gl, { quality: QUALITY_MODES[qualityIdx].engineQ });
+    } catch (err) {
+      errorBanner.style.display = 'flex';
+      errorBanner.textContent = err.message;
+      throw err;
+    }
+
+    const audio = new ExplosionAudio();
+
+    // =========================================================================
+    // Orbit Camera, Pinch-Zoom & Adaptive Tablet Resolution State
+    // =========================================================================
+    let yaw = 0.52;
+    let pitch = 0.27;
+    let distance = 14.5;
+    const target = Vec3.create(0, 1.85, 0);
+    const camPos = Vec3.create();
+    const shakenCamPos = Vec3.create();
+    const shakenTarget = Vec3.create();
+    const upVec = Vec3.create(0, 1, 0);
+    const viewMat = Mat4.create();
+    const projMat = Mat4.create();
+    const invVP = Mat4.create();
+    const vpMat = Mat4.create();
+
+    let airBurstMode = false;
+    let autoLoop = false;
+    let blastScale = 1.0;
+    let timeScale = 1.0;
+    let loopTimer = 0.0;
+    let adaptiveScale = 1.0;
+
+    function resize() {
+      const q = QUALITY_MODES[qualityIdx];
+      const dpr = Math.min(window.devicePixelRatio || 1, q.maxDpr);
+      const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+      const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function getRenderDimensions() {
+      const q = QUALITY_MODES[qualityIdx];
+      const basePixels = canvas.width * canvas.height;
+      const capScale = basePixels > q.maxPixels ? Math.sqrt(q.maxPixels / basePixels) : 1.0;
+      const finalScale = Math.max(0.45, Math.min(1.0, capScale * (q.adaptive ? adaptiveScale : 1.0)));
+      return {
+        rw: Math.max(320, Math.round(canvas.width * finalScale)),
+        rh: Math.max(180, Math.round(canvas.height * finalScale)),
+        pct: Math.round(finalScale * 100)
+      };
+    }
+
+    function updateCameraPos() {
+      const cp = Math.cos(pitch);
+      camPos[0] = target[0] + distance * cp * Math.sin(yaw);
+      camPos[1] = Math.max(0.35, target[1] + distance * Math.sin(pitch));
+      camPos[2] = target[2] + distance * cp * Math.cos(yaw);
+    }
+
+    function screenToGround(clientX, clientY) {
+      const ndcX = (clientX / window.innerWidth) * 2 - 1;
+      const ndcY = 1 - (clientY / window.innerHeight) * 2;
+      Mat4.multiply(vpMat, projMat, viewMat);
+      Mat4.invert(invVP, vpMat);
+
+      const unproject = (nx, ny, nz) => {
+        const w = invVP[3] * nx + invVP[7] * ny + invVP[11] * nz + invVP[15];
+        return [
+          (invVP[0] * nx + invVP[4] * ny + invVP[8] * nz + invVP[12]) / w,
+          (invVP[1] * nx + invVP[5] * ny + invVP[9] * nz + invVP[13]) / w,
+          (invVP[2] * nx + invVP[6] * ny + invVP[10] * nz + invVP[14]) / w
+        ];
+      };
+
+      const pNear = unproject(ndcX, ndcY, -1);
+      const pFar = unproject(ndcX, ndcY, 1);
+      const dy = pFar[1] - pNear[1];
+      if (Math.abs(dy) < 1e-5) return [0, 0, 0];
+      const t = (0.0 - pNear[1]) / dy;
+      if (t <= 0 || t > 1) return [0, 0, 0];
+
+      const gx = pNear[0] + (pFar[0] - pNear[0]) * t;
+      const gz = pNear[2] + (pFar[2] - pNear[2]) * t;
+      const clampR = 24.0;
+      const r = Math.hypot(gx, gz);
+      if (r > clampR) {
+        return [(gx / r) * clampR, 0, (gz / r) * clampR];
+      }
+      return [gx, 0, gz];
+    }
+
+    function detonateAt(origin, scaleMult = 1.0) {
+      const s = blastScale * scaleMult;
+      const pos = airBurstMode
+        ? [origin[0], 3.3 * Math.max(0.85, s * 0.85), origin[2]]
+        : [origin[0], 0.0, origin[2]];
+
+      explosions.trigger(pos, {
+        scale: s,
+        intensity: 1.0,
+        duration: 2.55,
+        airBurst: airBurstMode,
+        cameraPos: camPos
+      });
+      audio.play(s);
+    }
+
+    // =========================================================================
+    // Pointer Orbit / Multi-Touch Pinch-Zoom / Tap-to-Detonate Controls
+    // =========================================================================
+    const activePointers = new Map();
+    let pointerDownPos = [0, 0];
+    let movedDist = 0;
+    let lastPinchDist = 0;
+    let wasPinching = false;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      canvas.setPointerCapture(e.pointerId);
+      if (activePointers.size === 1) {
+        movedDist = 0;
+        wasPinching = false;
+        pointerDownPos = [e.clientX, e.clientY];
+      } else if (activePointers.size === 2) {
+        wasPinching = true;
+        const pts = Array.from(activePointers.values());
+        lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      const prev = activePointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (lastPinchDist > 1 && d > 1) {
+          distance = Math.max(5.5, Math.min(34.0, distance * (lastPinchDist / d)));
+        }
+        lastPinchDist = d;
+        return;
+      }
+
+      if (activePointers.size === 1 && !wasPinching) {
+        movedDist += Math.hypot(dx, dy);
+        yaw -= dx * 0.0065;
+        pitch = Math.max(0.05, Math.min(1.38, pitch + dy * 0.0055));
+      }
+    });
+
+    const onPointerEnd = (e) => {
+      const hadOne = activePointers.size === 1;
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) lastPinchDist = 0;
+      if (hadOne && !wasPinching && movedDist < 9) {
+        const hit = screenToGround(pointerDownPos[0], pointerDownPos[1]);
+        detonateAt(hit);
+      }
+    };
+    canvas.addEventListener('pointerup', onPointerEnd);
+    canvas.addEventListener('pointercancel', onPointerEnd);
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      distance = Math.max(5.5, Math.min(34.0, distance * (1 + e.deltaY * 0.001)));
+    }, { passive: false });
+
+    // =========================================================================
+    // HUD Controls & Keyboard Shortcuts
+    // =========================================================================
+    const btnDetonate = document.getElementById('btnDetonate');
+    const btnMode = document.getElementById('btnMode');
+    const btnQuality = document.getElementById('btnQuality');
+    const btnLoop = document.getElementById('btnLoop');
+    const btnAudio = document.getElementById('btnAudio');
+    const btnCluster = document.getElementById('btnCluster');
+    const scaleSlider = document.getElementById('scaleSlider');
+    const speedSlider = document.getElementById('speedSlider');
+    const scaleVal = document.getElementById('scaleVal');
+    const speedVal = document.getElementById('speedVal');
+    const statsLabel = document.getElementById('statsLabel');
+
+    btnQuality.textContent = QUALITY_MODES[qualityIdx].label;
+    btnQuality.addEventListener('click', () => {
+      qualityIdx = (qualityIdx + 1) % QUALITY_MODES.length;
+      const q = QUALITY_MODES[qualityIdx];
+      btnQuality.textContent = q.label;
+      btnQuality.classList.toggle('active', qualityIdx === 0);
+      explosions.setQuality(q.engineQ);
+      adaptiveScale = 1.0;
+      resize();
+    });
+
+    btnDetonate.addEventListener('click', () => detonateAt([0, 0, 0]));
+
+    btnMode.addEventListener('click', () => {
+      airBurstMode = !airBurstMode;
+      btnMode.textContent = airBurstMode ? 'Mode: Air Burst' : 'Mode: Ground';
+      btnMode.classList.toggle('active', !airBurstMode);
+      detonateAt([0, 0, 0]);
+    });
+
+    btnLoop.addEventListener('click', () => {
+      autoLoop = !autoLoop;
+      btnLoop.textContent = autoLoop ? 'Auto-Loop: On' : 'Auto-Loop: Off';
+      btnLoop.classList.toggle('active', autoLoop);
+      if (autoLoop && explosions.explosions.length === 0) {
+        detonateAt([0, 0, 0]);
+      }
+    });
+
+    btnAudio.addEventListener('click', () => {
+      audio.enabled = !audio.enabled;
+      btnAudio.textContent = audio.enabled ? 'Audio: On' : 'Audio: Off';
+      btnAudio.classList.toggle('active', audio.enabled);
+    });
+
+    btnCluster.addEventListener('click', () => {
+      const offsets = [
+        [-2.8, 0, 1.4],
+        [2.6, 0, -1.6],
+        [0.1, 0, 0.2]
+      ];
+      offsets.forEach((off, idx) => {
+        setTimeout(() => detonateAt(off, idx === 2 ? 1.15 : 0.85), idx * 210);
+      });
+    });
+
+    scaleSlider.addEventListener('input', () => {
+      blastScale = parseFloat(scaleSlider.value);
+      scaleVal.textContent = `${blastScale.toFixed(2)}x`;
+    });
+
+    speedSlider.addEventListener('input', () => {
+      timeScale = parseFloat(speedSlider.value);
+      speedVal.textContent = `${timeScale.toFixed(2)}x`;
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        detonateAt([0, 0, 0]);
+      }
+    });
+
+    // =========================================================================
+    // Main Render Loop
+    // =========================================================================
+    let lastTime = performance.now();
+    let fpsAccum = 0;
+    let fpsFrames = 0;
+    let displayFps = 60;
+
+    // Trigger an initial showcase blast on load (silent until user interaction)
+    setTimeout(() => {
+      explosions.trigger([0, 0, 0], {
+        scale: 1.05,
+        intensity: 1.0,
+        duration: 2.55,
+        airBurst: false,
+        cameraPos: [7.5, 5.5, 12.0]
+      });
+    }, 250);
+
+    function frame(now) {
+      requestAnimationFrame(frame);
+      const rawDt = Math.min(0.05, (now - lastTime) * 0.001);
+      lastTime = now;
+      const dt = rawDt * timeScale;
+
+      // FPS counter + automatic tablet adaptive resolution governor
+      fpsAccum += rawDt;
+      fpsFrames++;
+      const renderDim = getRenderDimensions();
+      if (fpsAccum >= 0.45) {
+        displayFps = Math.round(fpsFrames / fpsAccum);
+        const avgMs = (fpsAccum / fpsFrames) * 1000;
+        fpsAccum = 0;
+        fpsFrames = 0;
+
+        const q = QUALITY_MODES[qualityIdx];
+        if (q.adaptive) {
+          if (avgMs > 20.5 && adaptiveScale > 0.58) {
+            adaptiveScale = Math.max(0.58, adaptiveScale - 0.1);
+          } else if (avgMs < 15.8 && adaptiveScale < 1.0) {
+            adaptiveScale = Math.min(1.0, adaptiveScale + 0.05);
+          }
+        }
+        const st = explosions.getStats();
+        statsLabel.textContent = `${displayFps} FPS · ${renderDim.pct}% · ${st.activeParticles}p`;
+      }
+
+      // Auto-loop detonations
+      if (autoLoop) {
+        loopTimer += dt;
+        if (loopTimer >= 2.85) {
+          loopTimer = 0;
+          detonateAt([0, 0, 0]);
+        }
+      } else {
+        loopTimer = 0;
+      }
+
+      // Advance explosion simulation & damped camera concussion shake
+      explosions.update(dt);
+      const shake = explosions.getCameraShake(rawDt);
+
+      // Update camera matrices
+      updateCameraPos();
+      shakenCamPos[0] = camPos[0] + shake.offset[0];
+      shakenCamPos[1] = Math.max(0.25, camPos[1] + shake.offset[1]);
+      shakenCamPos[2] = camPos[2] + shake.offset[2];
+
+      shakenTarget[0] = target[0] + shake.offset[0] * 0.35;
+      shakenTarget[1] = target[1] + shake.offset[1] * 0.35;
+      shakenTarget[2] = target[2] + shake.offset[2] * 0.35;
+
+      const sinR = Math.sin(shake.roll);
+      const cosR = Math.cos(shake.roll);
+      upVec[0] = sinR;
+      upVec[1] = cosR;
+      upVec[2] = 0;
+
+      const aspect = canvas.width / Math.max(1, canvas.height);
+      Mat4.perspective(projMat, (48 * Math.PI) / 180, aspect, 0.15, 180.0);
+      Mat4.lookAt(viewMat, shakenCamPos, shakenTarget, upVec);
+
+      // 1. Render scene into resolution-scaled HDR offscreen target
+      explosions.beginHDRPass(renderDim.rw, renderDim.rh);
+      // Twilight sky color matching ground fog in explosion-shaders.js
+      gl.clearColor(0.035, 0.042, 0.058, 1.0);
+      gl.clearDepth(1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      // 2. Render concrete test ground with dynamic GGX firelight & scorch crater
+      explosions.renderGround(viewMat, projMat, shakenCamPos);
+
+      // 3. Render volumetric fireball/smoke, debris, dust, shockwave, flash, sparks
+      explosions.render(viewMat, projMat, shakenCamPos);
+
+      // 4. Upscale & resolve HDR target to full canvas with shockwave, bloom & ACES tone map
+      explosions.endHDRPass(canvas.width, canvas.height, viewMat, projMat);
+    }
+
+    requestAnimationFrame(frame);
+  
+  })();
+})();
+
+  </script>
+</body>
+</html>
